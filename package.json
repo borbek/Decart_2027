@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Decart 2027 — интерфейс на Svelte 5 + shadcn-svelte + TanStack для Rust + Tauri 2",
+  "license": "GPL-3.0-or-later",
   "scripts": {
     "dev": "vite",
     "build": "svelte-check --tsconfig ./tsconfig.json && vite build",

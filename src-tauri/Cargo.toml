@@ -3,7 +3,7 @@ name = "decart_2027"
 version = "0.1.0"
 edition = "2024"
 description = "Decart 2027 — система ведения личных финансов (клон «Декарт 98») на Rust + Tauri 2"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [lib]
 name = "decart_2027_lib"

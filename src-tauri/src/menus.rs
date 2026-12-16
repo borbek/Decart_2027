@@ -659,7 +659,12 @@ pub fn handle_toolbar_action(ui: &MainWindow, id: String) {
         "about" => info_dialog(
             ui,
             "О программе",
-            "Decart 2027\nСистема ведения личных финансов на Rust + Tauri 2.\nКлон «Декарт 98».",
+            "Decart 2027 — система ведения личных финансов на Rust + Tauri 2.\nПорт «Декарт 98».\n\n\
+             Copyright (C) 2026 borbek\n\
+             Лицензия: GNU GPL v3 или новее (GPL-3.0-or-later).\n\
+             Гарантий нет: программа предоставляется «как есть».\n\
+             Текст лицензии — файл LICENSE в репозитории.\n\
+             https://www.gnu.org/licenses/gpl-3.0.html",
         ),
         _ => {}
     }
