@@ -1,0 +1,23 @@
+# Зависимости и сборка фронта
+node_modules/
+dist/
+
+# Rust/Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Локальные данные, журналы и копии базы
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.bak
+
+# Среда разработки
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Локальные заметки агентов: в репозиторий не входят
+AGENTS.md
