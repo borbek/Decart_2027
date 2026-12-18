@@ -31,6 +31,7 @@ macro_rules! register_commands {
             crate::commands::cmd_ops::on_cell_committed,
             crate::commands::cmd_ops::on_row_expand,
             crate::commands::cmd_ops::on_detail_add,
+            crate::commands::cmd_ops::on_debt_return_add,
             crate::commands::cmd_ops::on_tcal_day,
             crate::commands::cmd_ops::on_tcal_prev,
             crate::commands::cmd_ops::on_tcal_next,

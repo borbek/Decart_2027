@@ -85,6 +85,21 @@
 		return def.title;
 	}
 
+	/** Кнопка «+» у долга/ссуды на соответствующей закладке: добавить возврат. */
+	function canAddDebtReturn(r: OperationRow): boolean {
+		if (!activeTab?.isBookmark || r.detailRole === 2) return false;
+		return (
+			(activeTab.icon === 2 && r.category === 'Долг') ||
+			(activeTab.icon === 3 && r.category === 'Ссуда')
+		);
+	}
+
+	function addDebtReturn(e: MouseEvent, r: OperationRow) {
+		e.stopPropagation();
+		e.preventDefault();
+		void send('on_debt_return_add', { id: r.id });
+	}
+
 	const headCtxItems = $derived.by((): CtxMenuItem[] =>
 		DEFAULT_COLS.map((def) => ({
 			id: `col-${def.col}`,
@@ -502,7 +517,20 @@
 								{#if def.key === 'date'}
 									<span>{r.detailRole === 2 ? '' : r.date}</span>
 								{:else if def.key === 'category'}
-									<span class:cell-head={r.detailRole === 1}>{r.category}</span>
+									{#if canAddDebtReturn(r)}
+										<span class="cell-debt-head">
+											<span class="cell-head">{r.category}</span>
+											<button
+												type="button"
+												class="cat-add"
+												title={r.category === 'Долг' ? 'Добавить возврат долга' : 'Добавить возврат ссуды'}
+												onmousedown={(e) => e.preventDefault()}
+												onclick={(e) => addDebtReturn(e, r)}
+											>+</button>
+										</span>
+									{:else}
+										<span class:cell-head={r.detailRole === 1}>{r.category}</span>
+									{/if}
 								{:else if def.key === 'contents'}
 									{#if edit}
 										<input class="cell-input" use:focusOnMount value={r.contents} onblur={(e) => commit(vi.index, 2, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 2, e.currentTarget.value); }} />

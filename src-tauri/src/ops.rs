@@ -1207,26 +1207,31 @@ fn select_op_by_id(ui: &MainWindow, id: i64) -> Option<i32> {
     Some(target as i32)
 }
 
-// ---------- detail_add_op ----------
-// Кнопка «+» в строке детализации: создаёт новую операцию-деталь (сумма 0) в группе.
-/// Создаёт операцию-деталь в группе и открывает её для инлайн-редактирования.
-pub fn detail_add_op(ui: &MainWindow, group_id: i32) {
-    if group_id <= 0 {
-        return;
-    }
-    let g = group_id as i64;
-    let conn = open_db().unwrap();
-    let tpl = conn.query_row(
-        "SELECT date, account_id, currency_id, is_confirmed, category_id FROM operations WHERE group_id = ?1 ORDER BY id LIMIT 1",
-        params![g],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)),
-    );
-    let Ok((date, acc, cur, conf, cat)) = tpl else {
-        info_dialog(ui, "Детализация", "Не удалось найти операции детализации.");
-        return;
+// ---------- OpDetailRow ----------
+/// Данные головной операции, нужные для добавления детали/возврата.
+type OpDetailRow = (i64, i64, String, i64, i64, i64, i64, i64);
+
+// ---------- find_detail_row ----------
+/// Ищет строку по `group_id = key`, а при отсутствии — по `id = key`.
+fn find_detail_row(conn: &Connection, key: i64) -> rusqlite::Result<OpDetailRow> {
+    const SELECT: &str = "SELECT id, group_id, date, account_id, currency_id, is_confirmed, category_id, debt_id FROM operations";
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<OpDetailRow> {
+        Ok((
+            r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+            r.get(5)?, r.get(6)?, r.get(7)?,
+        ))
     };
-    // «+» в категории: долг → «Возврат долга», ссуда → «Возврат ссуды»;
-    // знак операции меняется на противоположный.
+    conn.query_row(&format!("{SELECT} WHERE group_id = ?1 ORDER BY id LIMIT 1"), params![key], map_row)
+        .or_else(|_| conn.query_row(&format!("{SELECT} WHERE id = ?1"), params![key], map_row))
+}
+
+// ---------- insert_detail_child ----------
+/// Создаёт операцию-деталь (сумма 0) в группе головной строки.
+/// Для «Долга»/«Ссуды» категория меняется на «Возврат долга»/«Возврат
+/// ссуды», знак — на противоположный; возврат привязывается к `debt_id`.
+/// Возвращает ключ группы, чтобы её раскрыть, либо None.
+fn insert_detail_child(conn: &Connection, row: OpDetailRow) -> Option<i64> {
+    let (op_id, op_group, date, acc, cur, conf, cat, debt_id) = row;
     let cat_name: String = conn
         .query_row("SELECT name FROM categories WHERE id = ?1", params![cat], |r| r.get(0))
         .unwrap_or_default();
@@ -1235,27 +1240,93 @@ pub fn detail_add_op(ui: &MainWindow, group_id: i32) {
         "Ссуда" => Some("Возврат ссуды"),
         _ => None,
     };
+    let find_return = |conn: &Connection, name: &str| -> Option<(i64, bool)> {
+        conn.query_row("SELECT id, direction FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? == 0))
+        }).ok()
+    };
     let (child_cat, child_income) = match ret_name {
-        Some(name) => conn
-            .query_row("SELECT id, direction FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? == 0))
-            })
-            .unwrap_or((cat, false)),
+        Some(name) => match find_return(conn, name) {
+            Some(v) => v,
+            None => {
+                crate::debts::ensure_categories(conn);
+                find_return(conn, name).unwrap_or((cat, false))
+            }
+        },
         None => (cat, false),
     };
-    let _new_id = if let Ok(tx) = conn.unchecked_transaction() {
-        let _ = tx.execute_logged(
-            "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, op_type) \
-             VALUES (?1,?2,?3,0,0,'','',0,?4,?7,?5,'',0,?6,0)",
-            params![date, acc, child_cat, cur, conf, g, child_income],
-        );
-        let id = tx.last_insert_rowid();
-        let _ = tx.commit();
-        id
+    // Долг/ссуда без группы: заводим группу с ключом = id головной строки и
+    // переносим в неё все операции этого долга, чтобы возвраты были видны под ним.
+    let g = if op_group > 0 {
+        op_group
+    } else if ret_name.is_some() {
+        let _ = conn.execute_logged("UPDATE operations SET group_id = ?1 WHERE id = ?1", params![op_id]);
+        if debt_id > 0 {
+            let _ = conn.execute_logged(
+                "UPDATE operations SET group_id = ?1 WHERE debt_id = ?2",
+                params![op_id, debt_id],
+            );
+        }
+        op_id
     } else {
         0
     };
+    if g <= 0 {
+        return None;
+    }
+    let debt_role = if debt_id > 0 && ret_name.is_some() { 1 } else { 0 };
+    if let Ok(tx) = conn.unchecked_transaction() {
+        let _ = tx.execute_logged(
+            "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, debt_id, debt_role, op_type) \
+             VALUES (?1,?2,?3,0,0,'','',0,?4,?7,?5,'',0,?6,?8,?9,0)",
+            params![date, acc, child_cat, cur, conf, g, child_income, debt_id, debt_role],
+        );
+        let _ = tx.commit();
+    }
+    Some(g)
+}
+
+// ---------- detail_add_op ----------
+// Кнопка «+» в строке детализации: создаёт новую операцию-деталь (сумма 0) в группе.
+/// Создаёт операцию-деталь в группе и открывает её для инлайн-редактирования.
+pub fn detail_add_op(ui: &MainWindow, group_id: i32) {
+    if group_id <= 0 {
+        return;
+    }
+    let conn = open_db().unwrap();
+    let Ok(row) = find_detail_row(&conn, group_id as i64) else {
+        info_dialog(ui, "Детализация", "Не удалось найти операции детализации.");
+        return;
+    };
+    let Some(g) = insert_detail_child(&conn, row) else {
+        return;
+    };
     // раскрываем группу, чтобы добавленный возврат был виден
+    set_group_expanded(g);
+    refresh_ops(ui);
+}
+
+// ---------- debt_return_add ----------
+// Кнопка «+» в ячейке категории «Долг»/«Ссуда»: создаёт возврат под долгом.
+/// Добавляет операцию «Возврат долга»/«Возврат ссуды» к строке долга op_id.
+pub fn debt_return_add(ui: &MainWindow, op_id: i32) {
+    if op_id <= 0 {
+        return;
+    }
+    let conn = open_db().unwrap();
+    let Ok(row) = conn.query_row(
+        "SELECT id, group_id, date, account_id, currency_id, is_confirmed, category_id, debt_id FROM operations WHERE id = ?1",
+        params![op_id as i64],
+        |r| Ok((
+            r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+            r.get(5)?, r.get(6)?, r.get(7)?,
+        )),
+    ) else {
+        return;
+    };
+    let Some(g) = insert_detail_child(&conn, row) else {
+        return;
+    };
     set_group_expanded(g);
     refresh_ops(ui);
 }

@@ -131,7 +131,8 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_tcal_close':
 			return calendarSignal('tcal', name, a);
 		case 'on_detail_add':
-			return rowExpand(num(a.g, -1));
+		case 'on_debt_return_add':
+			return rowExpand(num(a.g ?? a.id, -1));
 
 		/* Операции */
 		case 'on_add_op':

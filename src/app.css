@@ -1067,6 +1067,42 @@
 	font-weight: 600;
 }
 
+.cell-debt-head {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	width: 100%;
+	min-width: 0;
+}
+
+.cell-debt-head > .cell-head {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+.cat-add {
+	margin-left: auto;
+	flex: 0 0 auto;
+	width: 18px;
+	height: 18px;
+	display: grid;
+	place-items: center;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: 3px;
+	background: var(--card);
+	color: var(--primary);
+	font-size: 13px;
+	font-weight: 700;
+	line-height: 1;
+}
+
+.cat-add:hover {
+	background: color-mix(in oklch, var(--primary) 12%, var(--card));
+}
+
 .cell-flags {
 	display: inline-flex;
 	gap: 3px;

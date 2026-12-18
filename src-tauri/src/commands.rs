@@ -75,7 +75,7 @@ pub mod cmd_ops {
     use crate::calendars::{ cal_day_filter, cal_day_op, cal_next_filter, cal_next_op, cal_period_filter, cal_period_op, cal_prev_filter, cal_prev_op, change_close_table_popup, open_table_calc, open_table_calendar, period_changed, tcal_day, tcal_next, tcal_period, tcal_prev, tcalc_accept, tcalc_key };
     use crate::cells::{ cell_commit, sort_by_column };
     use crate::db::open_db;
-    use crate::ops::{ add_op_inline, delete_op, detail_add_op, op_flag_toggled, op_props_cancel, op_props_clear_all, op_props_flag_toggled, op_props_save, op_props_select_all, op_props_settings, op_props_tab_selected, op_table_flag_save, op_table_flag_toggled, open_op_dialog, open_table_flags, refresh_after_change, save_op };
+    use crate::ops::{ add_op_inline, debt_return_add, delete_op, detail_add_op, op_flag_toggled, op_props_cancel, op_props_clear_all, op_props_flag_toggled, op_props_save, op_props_select_all, op_props_settings, op_props_tab_selected, op_table_flag_save, op_table_flag_toggled, open_op_dialog, open_table_flags, refresh_after_change, save_op };
     use crate::tabs::{ select_row, toggle_expand, toggle_row };
 
         ui_cmd!(on_add_op() |ui_| { open_op_dialog(&ui_, "new"); });
@@ -107,6 +107,7 @@ pub mod cmd_ops {
         });
         ui_cmd!(on_row_expand(idx: i32) |ui_| { toggle_expand(&ui_, idx); });
         ui_cmd!(on_detail_add(g: i32) |ui_| { detail_add_op(&ui_, g); });
+        ui_cmd!(on_debt_return_add(id: i32) |ui_| { debt_return_add(&ui_, id); });
         ui_cmd!(on_tcal_day(idx: i32) |ui_| { tcal_day(&ui_, idx); });
         ui_cmd!(on_tcal_prev() |ui_| { tcal_prev(&ui_); });
         ui_cmd!(on_tcal_next() |ui_| { tcal_next(&ui_); });

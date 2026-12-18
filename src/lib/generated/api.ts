@@ -38,6 +38,7 @@ export const api = {
   on_cell_committed: (row: number, col: number, val: string) => send('on_cell_committed', { row, col, val }),
   on_row_expand: (idx: number) => send('on_row_expand', { idx }),
   on_detail_add: (g: number) => send('on_detail_add', { g }),
+  on_debt_return_add: (id: number) => send('on_debt_return_add', { id }),
   on_tcal_day: (idx: number) => send('on_tcal_day', { idx }),
   on_tcal_prev: () => send('on_tcal_prev'),
   on_tcal_next: () => send('on_tcal_next'),
