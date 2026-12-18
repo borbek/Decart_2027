@@ -228,6 +228,17 @@ fn expand_groups(
             groups.entry(m.group_id).or_default().push(i);
         }
     }
+    // Долговая группа показывается на месте строки выдачи, даже если в ней
+    // есть более свежие возвраты/начисления процентов: иначе строка долга
+    // «перескакивает» наверх списка при добавлении возврата.
+    let mut debt_anchor: HashMap<i64, usize> = HashMap::new();
+    for (i, m) in metas.iter().enumerate() {
+        if m.group_id > 0
+            && matches!(slots[i].as_ref().map(|r| r.category.as_str()), Some("Долг" | "Ссуда"))
+        {
+            debt_anchor.entry(m.group_id).or_insert(i);
+        }
+    }
 
     let mut emitted: HashSet<i64> = HashSet::new();
     let mut out: Vec<UiOpRow> = Vec::with_capacity(slots.len() + expanded.len());
@@ -237,9 +248,16 @@ fn expand_groups(
             out.push(slots[i].take().expect("обычная строка переносится один раз"));
             continue;
         }
-        if !emitted.insert(g) {
+        if emitted.contains(&g) {
             continue;
         }
+        // строки долговой группы до её заголовка пропускаем, не помечая группу
+        if let Some(&anchor) = debt_anchor.get(&g)
+            && anchor != i
+        {
+            continue;
+        }
+        emitted.insert(g);
         let members = &groups[&g];
         let exp: f64 = members.iter().map(|&k| if metas[k].is_income { 0.0 } else { metas[k].sum }).sum();
         let inc: f64 = members.iter().map(|&k| if metas[k].is_income { metas[k].sum } else { 0.0 }).sum();
@@ -488,6 +506,29 @@ mod tests {
         assert_eq!(open[1].date, "");
         assert_eq!(open[1].balance, "");
         assert_eq!(open[2].detail_role, 2);
+    }
+
+    #[test]
+    fn debt_group_keeps_head_position() {
+        let (conn, a, cat, cur) = seeded();
+        crate::debts::ensure_categories(&conn);
+        let debt_cat: i64 = conn.query_row("SELECT id FROM categories WHERE name = 'Долг'", [], |r| r.get(0)).unwrap();
+        let ret_cat: i64 = conn.query_row("SELECT id FROM categories WHERE name = 'Возврат долга'", [], |r| r.get(0)).unwrap();
+        let head = insert_op(&conn, a, debt_cat, cur, "01.02.2026", 100.0, true);
+        let ret = insert_op(&conn, a, ret_cat, cur, "05.02.2026", 30.0, false);
+        insert_op(&conn, a, cat, cur, "03.02.2026", 10.0, false);
+        conn.execute(
+            "UPDATE operations SET group_id = ?1 WHERE id IN (?1, ?2)",
+            params![head, ret],
+        ).unwrap();
+
+        let rows = build_rows(&conn, &OpFilter::default(), &HashSet::new());
+        // возврат от 05.02 не тянет группу наверх: заголовок остаётся на месте 01.02
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].date, "03.02.2026");
+        assert_eq!(rows[1].category, "Долг");
+        assert_eq!(rows[1].detail_role, 1);
+        assert_eq!(rows[1].child_count, 1);
     }
 
     #[test]
