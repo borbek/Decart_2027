@@ -2,6 +2,8 @@
 	import { appState, send } from '$lib/state/store.svelte';
 	import { icon } from '$lib/icons';
 	import { confirmAction } from '$lib/confirm.svelte';
+	import ContextMenu from './ContextMenu.svelte';
+	import type { CtxMenuItem } from '$lib/context-menu';
 
 	type Btn = { id: string; icon: string; tip: string; enabled?: boolean } | 'sep';
 
@@ -31,6 +33,29 @@
 		{ id: 'declaration', icon: 'declaration', tip: 'Налоговая декларация' },
 	];
 
+	let ctx = $state<{ x: number; y: number } | null>(null);
+
+	const ctxItems = $derived.by((): CtxMenuItem[] => [
+		{ id: 'view-tabs-top', label: 'Панель закладок вверху', checked: !!appState.viewTabsTop },
+		{ separator: true },
+		{ id: 'view-toolbar', label: 'Панель инструментов', checked: !!appState.viewToolbar },
+		{ id: 'view-info', label: 'Информационная панель', checked: !!appState.viewInfo },
+	]);
+
+	function onContext(e: MouseEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+		ctx = {
+			x: Math.max(4, Math.min(e.clientX, window.innerWidth - 230)),
+			y: Math.max(4, Math.min(e.clientY, window.innerHeight - 130)),
+		};
+	}
+
+	function ctxPick(id: string) {
+		ctx = null;
+		if (id) void send('on_menu_action', { menu: 'view', action: id });
+	}
+
 	function act(id: string) {
 		// «Мастера» — подменю «Настройка → Мастера»: открываем его как из меню.
 		// Откладываем на микрозадачу, чтобы клик по кнопке не закрыл меню
@@ -52,7 +77,15 @@
 	}
 </script>
 
-<div class="app-toolbar" class:big={appState.viewBigButtons}>
+<svelte:window onclick={() => (ctx = null)} />
+
+<div
+	class="app-toolbar"
+	class:big={appState.viewBigButtons}
+	role="toolbar"
+	tabindex="-1"
+	oncontextmenu={onContext}
+>
 	{#each BUTTONS as b, i (b === 'sep' ? `sep-${i}` : b.id)}
 		{#if b === 'sep'}
 			<span class="app-toolbar-sep"></span>
@@ -78,3 +111,7 @@
 		<img src={icon('about')} alt="" />
 	</button>
 </div>
+
+{#if ctx}
+	<ContextMenu x={ctx.x} y={ctx.y} items={ctxItems} onselect={ctxPick} />
+{/if}

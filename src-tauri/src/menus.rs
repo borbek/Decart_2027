@@ -11,7 +11,7 @@ use crate::ops::{ cancel_op_periodicity, delete_op, detail_op, open_op_dialog, o
 use crate::settings::{ refresh_settings_bookmarks, refresh_settings_tab, snapshot_settings };
 use crate::refs::refresh_bookmarks;
 use crate::store::{ BookmarkRepo, Repository };
-use crate::tabs::{ apply_cols, refresh_tabs, switch_account_tab };
+use crate::tabs::{ apply_cols, current_cols, refresh_tabs, switch_account_tab };
 use crate::filter_settings::open_filter_settings;
 use crate::declaration::declaration_open;
 
@@ -457,7 +457,7 @@ pub fn rebuild_bookmarks(ui: &MainWindow) {
 
     // подменю «Показать/спрятать колонки»: чекбоксы по каждой колонке
     let visible_cols = current_cols(ui);
-    let col_names: Vec<String> = ui.get_settings_bookmark_cols().iter().collect();
+    let col_names = col_titles(ui);
     for (i, title) in col_names.iter().enumerate() {
         items.push(MenuAction {
             title: title.clone(),
@@ -488,22 +488,27 @@ pub fn rebuild_bookmarks(ui: &MainWindow) {
     ui.set_menu_actions(ListModel::from(filtered));
 }
 
-// ---------- current_cols ----------
-/// Текущая видимость колонок таблицы операций.
-fn current_cols(ui: &MainWindow) -> Vec<bool> {
-    vec![
-        ui.get_table_col_date(),
-        ui.get_table_col_category(),
-        ui.get_table_col_contents(),
-        ui.get_table_col_address(),
-        ui.get_table_col_destination(),
-        ui.get_table_col_expense(),
-        ui.get_table_col_income(),
-        ui.get_table_col_balance(),
-        ui.get_table_col_flags(),
-        ui.get_table_col_notes(),
-        ui.get_table_col_account(),
-    ]
+// ---------- col_titles ----------
+/// Заголовки колонок текущего режима: «Карта» у счёта и долгов/ссуд,
+/// «Остаток» вместо «Баланса» у долгов/ссуд.
+fn col_titles(ui: &MainWindow) -> Vec<String> {
+    let tabs: Vec<TabInfo> = ui.get_tabs().iter().collect();
+    let sel = tabs.iter().find(|t| t.is_selected);
+    let debt = sel.is_some_and(|t| t.is_bookmark && (t.icon == 2 || t.icon == 3));
+    let account = sel.is_some_and(|t| !t.is_bookmark);
+    crate::helpers::COL_TITLES
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if (debt || account) && i == crate::helpers::COL_ACCOUNT {
+                "Карта".to_string()
+            } else if debt && i == crate::helpers::COL_BALANCE {
+                "Остаток".to_string()
+            } else {
+                s.to_string()
+            }
+        })
+        .collect()
 }
 
 // ---------- goto_bookmark ----------
@@ -672,7 +677,7 @@ pub fn handle_toolbar_action(ui: &MainWindow, id: String) {
         "copy" => handle_menu_action(ui, "edit".into(), "op-copy".into()),
         "cut" => handle_menu_action(ui, "edit".into(), "op-cut".into()),
         "paste" => handle_menu_action(ui, "edit".into(), "op-paste".into()),
-        "add-op" => handle_menu_action(ui, "ops".into(), "add-op".into()),
+        "add-op" => crate::ops::add_op_inline(ui),
         "delete-op" => handle_menu_action(ui, "ops".into(), "delete-op".into()),
         "detail-op" => handle_menu_action(ui, "ops".into(), "detail-op".into()),
         "undetail-op" => handle_menu_action(ui, "ops".into(), "undetail-op".into()),

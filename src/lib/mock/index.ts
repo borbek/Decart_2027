@@ -135,6 +135,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 
 		/* Операции */
 		case 'on_add_op':
+		case 'on_add_op_row':
 			return addOperation();
 		case 'on_edit_op':
 			return editOperation();

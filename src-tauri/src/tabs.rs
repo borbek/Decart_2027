@@ -12,7 +12,7 @@ use crate::db::{ open_db, ExecLogger };
 use crate::menus::info_dialog;
 use crate::model::Account;
 use crate::store::{ AccountRepo, BookmarkRepo, Repository };
-use crate::helpers::{ national_currency_id, parse_f64, to_ss, cols_from_str, COL_COUNT };
+use crate::helpers::{ national_currency_id, parse_f64, to_ss, cols_from_str, bookmark_cols, COLS_ACCOUNT };
 use crate::ops::{ load_ops, refresh_after_change };
 
 /// Репозитории счетов и закладок.
@@ -79,8 +79,19 @@ fn debt_category_ids(conn: &Connection, kind: i64) -> Vec<i32> {
     ids
 }
 
+// ---------- activate_declaration_bookmark ----------
+/// Создаёт (если нужно) и активирует закладку «Налоговая декларация».
+pub fn activate_declaration_bookmark(ui: &MainWindow, conn: &Connection) {
+    let id = BOOKMARK_REPO.ensure_declaration(conn);
+    refresh_tabs(ui, conn);
+    let tabs: Vec<TabInfo> = ui.get_tabs().iter().collect();
+    if let Some(idx) = tabs.iter().position(|t| t.is_bookmark && t.id as i64 == id) {
+        switch_account_tab(ui, idx as i32);
+    }
+}
+
 // ---------- bookmark_btype ----------
-/// Тип закладки: 0 — обычная, 2 — «Долги», 3 — «Ссуды».
+/// Тип закладки: 0 — обычная, 2 — «Долги», 3 — «Ссуды», 4 — декларация.
 fn bookmark_btype(conn: &Connection, id: i64) -> i64 {
     BOOKMARK_REPO.btype_of(conn, id)
 }
@@ -389,8 +400,8 @@ pub fn switch_account_tab(ui: &MainWindow, idx: i32) {
         // Чужой фильтр предыдущей вкладки сбрасываем: сохранённый фильтр
         // закладки (если включён «применить фильтр») загрузит load_ops.
         let cols_str: String = BOOKMARK_REPO.cols_of(&conn, t.id as i64);
-        apply_cols(ui, &cols_from_str(&cols_str));
         let bt = bookmark_btype(&conn, t.id as i64);
+        apply_cols(ui, &bookmark_cols(bt, &cols_str));
         let ids: Vec<i32> = if bt == 2 {
             debt_category_ids(&conn, 0)
         } else if bt == 3 {
@@ -402,8 +413,8 @@ pub fn switch_account_tab(ui: &MainWindow, idx: i32) {
         ui.set_filter_draft(FilterDraft::default());
         load_ops(ui, &conn);
     } else {
-        // все счета / отдельный счёт — все колонки видимы, фильтр сброшен
-        apply_cols(ui, &[true; COL_COUNT]);
+        // все счета / отдельный счёт — пресет закладки-счёта, фильтр сброшен
+        apply_cols(ui, &cols_from_str(COLS_ACCOUNT));
         ui.set_filter_category_ids(ListModel::from(Vec::<i32>::new()));
         let mut f = FilterDraft::default();
         f.account_id = if t.id > 0 { t.id } else { 0 };
@@ -483,11 +494,26 @@ pub fn tab_context(ui: &MainWindow, idx: i32, action: String) {
             let _ = conn.execute_logged("UPDATE bookmarks SET visible = 1 - visible WHERE id = ?1", params![t.id as i64]);
             refresh_tabs(ui, &conn);
         }
+        "copy" => {
+            if t.is_bookmark {
+                let bt = bookmark_btype(&conn, t.id as i64);
+                if bt != 0 {
+                    info_dialog(ui, "Закладки", "Копировать можно только обычную закладку.");
+                    return;
+                }
+                if let Some(b) = BOOKMARK_REPO.get(&conn, t.id as i64).unwrap_or(None) {
+                    let new_name = format!("{} (копия)", b.name);
+                    let _ = BOOKMARK_REPO.copy(&conn, t.id as i64, &new_name);
+                    refresh_tabs(ui, &conn);
+                    crate::settings::refresh_settings_bookmarks(ui, &conn);
+                }
+            }
+        }
         "delete" => {
             if t.is_bookmark {
                 let bt = bookmark_btype(&conn, t.id as i64);
-                if bt == 2 || bt == 3 {
-                    info_dialog(ui, "Удаление", "Закладки «Долги» и «Ссуды» не удаляются.");
+                if bt != 0 {
+                    info_dialog(ui, "Удаление", "Удалять можно только обычную закладку.");
                     return;
                 }
                 let answer = rfd::MessageDialog::new()
@@ -625,19 +651,44 @@ pub fn group_close(ui: &MainWindow) {
     ui.set_group_dialog_visible(false);
 }
 // ---------- apply_cols ----------
-/// Применяет видимость 11 колонок таблицы операций.
+/// Применяет видимость всех колонок таблицы операций (индексы из `helpers`).
 pub fn apply_cols(ui: &MainWindow, visible: &[bool]) {
-    ui.set_table_col_date(visible[0]);
-    ui.set_table_col_category(visible[1]);
-    ui.set_table_col_contents(visible[2]);
-    ui.set_table_col_address(visible[3]);
-    ui.set_table_col_destination(visible[4]);
-    ui.set_table_col_expense(visible[5]);
-    ui.set_table_col_income(visible[6]);
-    ui.set_table_col_balance(visible[7]);
-    ui.set_table_col_flags(visible[8]);
-    ui.set_table_col_notes(visible[9]);
-    ui.set_table_col_account(visible[10]);
+    let v = |i: usize| visible.get(i).copied().unwrap_or(false);
+    ui.set_table_col_date(v(crate::helpers::COL_DATE));
+    ui.set_table_col_category(v(crate::helpers::COL_CATEGORY));
+    ui.set_table_col_contents(v(crate::helpers::COL_CONTENTS));
+    ui.set_table_col_address(v(crate::helpers::COL_ADDRESS));
+    ui.set_table_col_destination(v(crate::helpers::COL_DESTINATION));
+    ui.set_table_col_expense(v(crate::helpers::COL_EXPENSE));
+    ui.set_table_col_income(v(crate::helpers::COL_INCOME));
+    ui.set_table_col_balance(v(crate::helpers::COL_BALANCE));
+    ui.set_table_col_flags(v(crate::helpers::COL_FLAGS));
+    ui.set_table_col_notes(v(crate::helpers::COL_NOTES));
+    ui.set_table_col_account(v(crate::helpers::COL_ACCOUNT));
+    ui.set_table_col_currency(v(crate::helpers::COL_CURRENCY));
+    ui.set_table_col_rub(v(crate::helpers::COL_RUB));
+    ui.set_table_col_remain_pct(v(crate::helpers::COL_REMAIN_PCT));
+}
+
+// ---------- current_cols ----------
+/// Текущая видимость всех колонок таблицы операций.
+pub fn current_cols(ui: &MainWindow) -> Vec<bool> {
+    vec![
+        ui.get_table_col_date(),
+        ui.get_table_col_category(),
+        ui.get_table_col_contents(),
+        ui.get_table_col_address(),
+        ui.get_table_col_destination(),
+        ui.get_table_col_expense(),
+        ui.get_table_col_income(),
+        ui.get_table_col_balance(),
+        ui.get_table_col_flags(),
+        ui.get_table_col_notes(),
+        ui.get_table_col_account(),
+        ui.get_table_col_currency(),
+        ui.get_table_col_rub(),
+        ui.get_table_col_remain_pct(),
+    ]
 }
 
 // ---------- close_tab ----------
@@ -650,9 +701,9 @@ pub fn close_tab(ui: &MainWindow, idx: i32) {
     let t = &tabs[idx as usize];
     if t.is_bookmark {
         let conn = open_db().unwrap();
-        // «Долги»/«Ссуды» — служебные закладки: не скрываются и не удаляются
+        // «Долги»/«Ссуды» и декларация — служебные закладки: не скрываются
         let bt = BOOKMARK_REPO.btype_of(&conn, t.id as i64);
-        if bt != 2 && bt != 3 {
+        if bt != 2 && bt != 3 && bt != 4 {
             let _ = BOOKMARK_REPO.hide(&conn, t.id as i64);
             refresh_tabs(ui, &conn);
         }

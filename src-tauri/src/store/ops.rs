@@ -157,6 +157,10 @@ pub struct RawOp {
     pub destination: String,
     pub address: String,
     pub group_id: i64,
+    /// Долг/ссуда, к которой относится операция (0 — не долговая).
+    pub debt_id: i64,
+    /// Роль операции в долге: 0 — выдача, 1 — возврат, 2 — проценты.
+    pub debt_role: i64,
 }
 
 // ---------- list_ops ----------
@@ -170,7 +174,7 @@ pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
     };
     let sql = format!(
         "SELECT o.id, o.date, o.contents, o.notes, o.sum, o.is_income, o.is_confirmed, o.currency_id, \
-                a.name, c.name, d.name, ad.name, o.group_id \
+                a.name, c.name, d.name, ad.name, o.group_id, o.debt_id, o.debt_role \
          FROM operations o \
          LEFT JOIN accounts a ON a.id = o.account_id \
          LEFT JOIN categories c ON c.id = o.category_id \
@@ -197,6 +201,8 @@ pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
             destination: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
             address: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
             group_id: r.get::<_, i64>(12).unwrap_or(0),
+            debt_id: r.get::<_, i64>(13).unwrap_or(0),
+            debt_role: r.get::<_, i64>(14).unwrap_or(0),
         })
     })?;
     rows.collect()

@@ -179,6 +179,8 @@ export function saveOp(): Patches {
 			expense: signed < 0 ? money(Math.abs(signed)) : '',
 			income: signed > 0 ? money(signed) : '',
 			balance: '',
+			remain: '',
+			remainPct: '',
 			category,
 			destination,
 			address,

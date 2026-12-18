@@ -366,6 +366,7 @@ ui_state! {
             "declarationDraft" declaration_draft, get_declaration_draft, set_declaration_draft: DeclarationDraft = DeclarationDraft { period: String::new(), adjust: 0, tax_code: String::new(), oktmo: String::new(), kbk: String::new(), category: String::new(), status: String::new(), lastname: String::new(), firstname: String::new(), middlename: String::new(), inn: String::new(), birth_date: String::new(), doc_code: "21".to_string(), doc_series: String::new(), doc_number: String::new(), doc_date: String::new(), country: "643".to_string(), phone: String::new(), income_sum: String::new(), non_taxable: String::new(), deduction: String::new(), tax_refund: false, return_bik: String::new(), return_account: String::new() };
             "declarationSourcesText" declaration_sources_text, get_declaration_sources_text, set_declaration_sources_text: String = String::new();
             "declarationDialogVisible" declaration_dialog_visible, get_declaration_dialog_visible, set_declaration_dialog_visible: bool = false;
+            "declSectionsSetup" decl_sections_setup, get_decl_sections_setup, set_decl_sections_setup: bool = false;
             "reportIdxType" report_idx_type, get_report_idx_type, set_report_idx_type: i32 = 0;
             "reportIdxPeriod" report_idx_period, get_report_idx_period, set_report_idx_period: i32 = 0;
             "reportIdxCurrency" report_idx_currency, get_report_idx_currency, set_report_idx_currency: i32 = 0;
@@ -498,8 +499,8 @@ ui_state! {
         }
         models {
             "settingsBookmarks" settings_bookmarks, get_settings_bookmarks, set_settings_bookmarks: ListModel<ComboItem> = ListModel::empty();
-            "settingsBookmarkCols" settings_bookmark_cols, get_settings_bookmark_cols, set_settings_bookmark_cols: ListModel<String> = ListModel::from(vec!["Дата".to_string(), "Категория".to_string(), "Содержание".to_string(), "Адресат".to_string(), "Назначение".to_string(), "Расход".to_string(), "Приход".to_string(), "Баланс".to_string(), "Метки".to_string(), "Примечание".to_string(), "Счет/Карта".to_string(), "Валюта".to_string(), "Рубли".to_string()]);
-            "settingsBookmarkColChecked" settings_bookmark_col_checked, get_settings_bookmark_col_checked, set_settings_bookmark_col_checked: ListModel<bool> = ListModel::from(vec![true, true, true, true, true, true, true, true, true, true, true]);
+            "settingsBookmarkCols" settings_bookmark_cols, get_settings_bookmark_cols, set_settings_bookmark_cols: ListModel<String> = ListModel::from(crate::helpers::COL_TITLES.iter().map(|s| s.to_string()).collect::<Vec<String>>());
+            "settingsBookmarkColChecked" settings_bookmark_col_checked, get_settings_bookmark_col_checked, set_settings_bookmark_col_checked: ListModel<bool> = ListModel::from(crate::helpers::cols_from_str(crate::helpers::DEFAULT_COLS));
             "settingsSections" settings_sections, get_settings_sections, set_settings_sections: ListModel<ComboItem> = ListModel::empty();
             "settingsAccs" settings_accs, get_settings_accs, set_settings_accs: ListModel<ComboItem> = ListModel::empty();
             "asCalCells" as_cal_cells, get_as_cal_cells, set_as_cal_cells: ListModel<String> = ListModel::empty();
@@ -522,6 +523,7 @@ ui_state! {
             "tableColExpense" table_col_expense, get_table_col_expense, set_table_col_expense: bool = true;
             "tableColIncome" table_col_income, get_table_col_income, set_table_col_income: bool = true;
             "tableColBalance" table_col_balance, get_table_col_balance, set_table_col_balance: bool = false;
+            "tableColRemainPct" table_col_remain_pct, get_table_col_remain_pct, set_table_col_remain_pct: bool = false;
             "tableColCurrency" table_col_currency, get_table_col_currency, set_table_col_currency: bool = true;
             "tableColRub" table_col_rub, get_table_col_rub, set_table_col_rub: bool = true;
             "tableColFlags" table_col_flags, get_table_col_flags, set_table_col_flags: bool = true;
@@ -554,7 +556,7 @@ ui_state! {
         }
         models {
             "ops" ops, get_ops, set_ops: ListModel<OperationRow> = ListModel::empty();
-            "sortArrows" sort_arrows, get_sort_arrows, set_sort_arrows: ListModel<String> = ListModel::from(vec![String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new()]);
+            "sortArrows" sort_arrows, get_sort_arrows, set_sort_arrows: ListModel<String> = ListModel::from(vec![String::new(); crate::helpers::COL_COUNT]);
             "tcalCells" tcal_cells, get_tcal_cells, set_tcal_cells: ListModel<String> = ListModel::empty();
             "opCalCells" op_cal_cells, get_op_cal_cells, set_op_cal_cells: ListModel<String> = ListModel::empty();
             "accCalCells" acc_cal_cells, get_acc_cal_cells, set_acc_cal_cells: ListModel<String> = ListModel::empty();

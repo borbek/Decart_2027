@@ -68,14 +68,32 @@ impl BookmarkRepo {
             if exists == 0 {
                 let _ = conn.execute_logged(
                     "INSERT INTO bookmarks (name, visible, sort_mode, apply_filter, cols, filter, btype) \
-                     VALUES (?1, 1, 0, 1, '11111111111', '', ?2)",
-                    params![name, btype],
+                     VALUES (?1, 1, 0, 1, ?2, '', ?3)",
+                    params![name, crate::helpers::COLS_DEBT, btype],
                 );
             }
         }
     }
 
-    /// Тип закладки по id: 0 — обычная, 2 — «Долги», 3 — «Ссуды»; при ошибке — 0.
+    /// Создаёт эксклюзивную закладку «Налоговая декларация» (btype = 4),
+    /// если её ещё нет, и возвращает её id.
+    pub fn ensure_declaration(&self, conn: &Connection) -> i64 {
+        if let Ok(id) = conn.query_row(
+            "SELECT id FROM bookmarks WHERE btype = 4 ORDER BY id LIMIT 1",
+            [],
+            |r| r.get::<_, i64>(0),
+        ) {
+            return id;
+        }
+        let _ = conn.execute_logged(
+            "INSERT INTO bookmarks (name, visible, sort_mode, apply_filter, cols, filter, btype) \
+             VALUES (?1, 1, 0, 0, ?2, '', 4)",
+            params![crate::helpers::DECL_BOOKMARK_NAME, crate::helpers::DEFAULT_COLS],
+        );
+        conn.last_insert_rowid()
+    }
+
+    /// Тип закладки по id: 0 — обычная, 2 — «Долги», 3 — «Ссуды», 4 — декларация; при ошибке — 0.
     pub fn btype_of(&self, conn: &Connection, id: i64) -> i64 {
         conn.query_row("SELECT btype FROM bookmarks WHERE id = ?1", params![id], |r| r.get(0))
             .unwrap_or(0)
@@ -100,10 +118,10 @@ impl BookmarkRepo {
         new_value
     }
 
-    /// Набор видимых колонок; при ошибке — все видимые.
+    /// Набор видимых колонок; при ошибке — по умолчанию.
     pub fn cols_of(&self, conn: &Connection, id: i64) -> String {
         conn.query_row("SELECT cols FROM bookmarks WHERE id = ?1", params![id], |r| r.get(0))
-            .unwrap_or_else(|_| "11111111111".into())
+            .unwrap_or_else(|_| crate::helpers::DEFAULT_COLS.into())
     }
 
     /// Сохраняет набор видимых колонок.

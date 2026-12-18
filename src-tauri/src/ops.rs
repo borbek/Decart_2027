@@ -167,6 +167,8 @@ pub fn load_ops(ui: &MainWindow, conn: &Connection) {
             expense: to_ss(&r.expense),
             income: to_ss(&r.income),
             balance: to_ss(&r.balance),
+            remain: to_ss(&r.remain),
+            remain_pct: to_ss(&r.remain_pct),
             is_income: r.is_income,
             is_unconfirmed: r.is_unconfirmed,
             is_expanded: r.is_expanded,
@@ -208,9 +210,8 @@ pub fn load_ops(ui: &MainWindow, conn: &Connection) {
     if pinned_row >= 0 {
         ui.set_op_ensure_row(pinned_row);
     }
-    // Стрелок столько же, сколько сортируемых колонок (0-12): иначе значок
-    // сортировки по «Валюте» и «Рублям» выходил за пределы модели и не рисовался.
-    ui.set_sort_arrows(ListModel::from(vec![String::default(); 13]));
+    // Стрелок столько же, сколько колонок таблицы (см. `helpers::COL_COUNT`).
+    ui.set_sort_arrows(ListModel::from(vec![String::default(); crate::helpers::COL_COUNT]));
 
     // статус
     set_status(ui, conn, count);
@@ -1288,7 +1289,7 @@ pub fn add_op_inline(ui: &MainWindow) {
                 |r| r.get::<_, i64>(0),
             ) {
                 let _ = conn.execute_logged(
-                    "UPDATE operations SET category_id = ?1, is_income = ?2, group_id = ?3 WHERE id = ?3",
+                    "UPDATE operations SET category_id = ?1, is_income = ?2 WHERE id = ?3",
                     params![cat, kind == 0, new_id],
                 );
             }

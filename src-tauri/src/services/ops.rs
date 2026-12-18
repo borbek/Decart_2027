@@ -22,6 +22,10 @@ pub struct UiOpRow {
     pub expense: String,
     pub income: String,
     pub balance: String,
+    /// Остаток долга/ссуды (только у головной строки долга).
+    pub remain: String,
+    /// Начисленные проценты по долгу (только у головной строки долга).
+    pub remain_pct: String,
     pub is_income: bool,
     pub is_unconfirmed: bool,
     pub is_expanded: bool,
@@ -159,6 +163,18 @@ fn base_rows(
             currency_id: o.currency_id,
         });
         rub_raw.push(signed);
+        // Головная строка долга/ссуды: остаток долга и сумма начисленных процентов.
+        let (remain, remain_pct) = if o.debt_id > 0 && o.debt_role == 0 {
+            match crate::debts::get(conn, o.debt_id) {
+                Some(d) => (
+                    amounts.fmt(d.remaining, o.currency_id),
+                    amounts.fmt(d.interest_total, o.currency_id),
+                ),
+                None => (String::new(), String::new()),
+            }
+        } else {
+            (String::new(), String::new())
+        };
         rows.push(UiOpRow {
             id: o.id,
             date: o.date,
@@ -168,6 +184,8 @@ fn base_rows(
             expense,
             income,
             balance,
+            remain,
+            remain_pct,
             is_income: o.is_income,
             is_unconfirmed: !o.is_confirmed,
             is_expanded: false,
@@ -255,6 +273,8 @@ fn expand_groups(
                 expense: if exp != 0.0 { amounts.fmt(exp, cur) } else { String::new() },
                 income: if inc != 0.0 { amounts.fmt(inc, cur) } else { String::new() },
                 balance: first.balance.clone(),
+                remain: String::new(),
+                remain_pct: String::new(),
                 is_income: false,
                 is_unconfirmed: false,
                 is_expanded: is_open,
@@ -288,6 +308,8 @@ fn expand_groups(
                 child.group_id = g;
                 child.date = String::new();
                 child.balance = String::new();
+                child.remain = String::new();
+                child.remain_pct = String::new();
                 out.push(child);
             }
         }

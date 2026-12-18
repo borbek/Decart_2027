@@ -804,15 +804,34 @@ fn parse_sources_text(raw: &str) -> Vec<DeclSource> {
         .collect()
 }
 
+// ---------- load_saved_into_draft ----------
+/// Подтягивает сохранённые профайл и источники в черновик, если диалог
+/// закрыт (сохранение/печать из контекстного меню закладки декларации).
+fn load_saved_into_draft(ui: &MainWindow, conn: &Connection) {
+    if ui.get_declaration_dialog_visible() {
+        return;
+    }
+    let tp = load_taxpayer(conn);
+    ui.set_declaration_draft(taxpayer_to_draft(&tp));
+    let sources = load_sources(conn);
+    let mut buf = String::new();
+    for s in &sources {
+        buf.push_str(&s.to_line());
+    }
+    ui.set_declaration_sources_text(String::from(buf));
+}
+
 // ---------- declaration_save_xml ----------
 /// Сохраняет файл обмена в кодировке windows-1251 (п. 3 формата).
 pub fn declaration_save_xml(ui: &MainWindow) {
     let conn = open_db().unwrap();
+    load_saved_into_draft(ui, &conn);
     let d = ui.get_declaration_draft();
     let tp = draft_to_taxpayer(&d);
     save_taxpayer(&conn, &tp);
     let sources = parse_sources_text(ui.get_declaration_sources_text().as_ref());
     save_sources(&conn, &sources);
+    crate::tabs::activate_declaration_bookmark(ui, &conn);
 
     let income = income_total(&sources, tp.income_sum);
     let withheld = sources.iter().map(|s| s.withheld).sum::<f64>();
@@ -845,6 +864,7 @@ pub fn declaration_save_xml(ui: &MainWindow) {
 /// Сохраняет профайл, строит печатную форму и экспортирует HTML.
 pub fn declaration_save(ui: &MainWindow) {
     let conn = open_db().unwrap();
+    load_saved_into_draft(ui, &conn);
     let d = ui.get_declaration_draft();
     let tp = draft_to_taxpayer(&d);
     save_taxpayer(&conn, &tp);
@@ -853,6 +873,7 @@ pub fn declaration_save(ui: &MainWindow) {
     // "Наименование;ИНН;код дохода;сумма;удержано;КПП"
     let sources = parse_sources_text(ui.get_declaration_sources_text().as_ref());
     save_sources(&conn, &sources);
+    crate::tabs::activate_declaration_bookmark(ui, &conn);
 
     let income = income_total(&sources, tp.income_sum);
     let withheld = sources.iter().map(|s| s.withheld).sum::<f64>();

@@ -380,21 +380,77 @@ pub fn angle_point(deg: f64) -> (f32, f32) {
 // ---------------------------------------------------------------------------
 // Колонки закладок (видимость колонок таблицы операций)
 // ---------------------------------------------------------------------------
-/// Число колонок таблицы операций.
-pub const COL_COUNT: usize = 13;
-/// Строка видимости колонок по умолчанию (все включены).
-pub const DEFAULT_COLS: &str = "11111111111";
+/// Число колонок таблицы операций (см. порядок в `settingsBookmarkCols`).
+pub const COL_COUNT: usize = 14;
+/// Индексы колонок в строке видимости `bookmarks.cols` (единый реестр).
+pub const COL_DATE: usize = 0;
+pub const COL_CATEGORY: usize = 1;
+pub const COL_CONTENTS: usize = 2;
+pub const COL_ADDRESS: usize = 3;
+pub const COL_DESTINATION: usize = 4;
+pub const COL_EXPENSE: usize = 5;
+pub const COL_INCOME: usize = 6;
+/// «Баланс» для обычных закладок, «Остаток» для долгов/ссуд.
+pub const COL_BALANCE: usize = 7;
+pub const COL_FLAGS: usize = 8;
+pub const COL_NOTES: usize = 9;
+/// «Счет/Карта» в обычной закладке, «Карта» в счёте/долгах.
+pub const COL_ACCOUNT: usize = 10;
+pub const COL_CURRENCY: usize = 11;
+pub const COL_RUB: usize = 12;
+/// «Остаток%» — начисленные проценты на головной строке долга.
+pub const COL_REMAIN_PCT: usize = 13;
+/// Заголовки колонок по индексам (базовые, без учёта типа вкладки).
+pub const COL_TITLES: [&str; COL_COUNT] = [
+    "Дата", "Категория", "Содержание", "Адресат", "Назначение", "Расход", "Приход",
+    "Баланс", "Метки", "Примечание", "Счет/Карта", "Валюта", "Рубли", "Остаток%",
+];
+/// Пресет обычной закладки: без «Баланса» и «Остатка%».
+pub const COLS_REGULAR: &str = "11111110111110";
+/// Пресет закладки-счёта: «Карта», «Валюта» и «Рубли» скрыты.
+pub const COLS_ACCOUNT: &str = "11111111100000";
+/// Пресет закладок «Долги»/«Ссуды»: все 14 колонок.
+pub const COLS_DEBT: &str = "11111111111111";
+/// Строка видимости колонок по умолчанию (баланс/остаток и остаток% скрыты).
+pub const DEFAULT_COLS: &str = COLS_REGULAR;
+/// Фиксированное имя эксклюзивной закладки декларации.
+pub const DECL_BOOKMARK_NAME: &str = "Налоговая декларация";
+
+// ---------- preset_cols ----------
+/// Строка видимости колонок пресета по типу закладки
+/// (0 — обычная, 1 — счёт, 2 — «Долги», 3 — «Ссуды»).
+pub fn preset_cols(btype: i64) -> &'static str {
+    match btype {
+        1 => COLS_ACCOUNT,
+        2 | 3 => COLS_DEBT,
+        _ => COLS_REGULAR,
+    }
+}
+
+// ---------- bookmark_cols ----------
+/// Видимые колонки сохранённой закладки: полноразмерная строка читается как
+/// есть, старая короткая для обычной закладки добивается значениями по
+/// умолчанию, для «Долгов»/«Ссуд» заменяется пресетом типа.
+pub fn bookmark_cols(btype: i64, s: &str) -> Vec<bool> {
+    let t = s.trim();
+    if t.chars().count() >= COL_COUNT || (btype == 0 && !t.is_empty()) {
+        cols_from_str(t)
+    } else {
+        cols_from_str(preset_cols(btype))
+    }
+}
 
 // ---------- cols_from_str ----------
-/// Строка из '0'/'1' -> вектор видимости колонок (короткая добивается единицами).
+/// Строка из '0'/'1' -> вектор видимости колонок (короткая добивается значениями
+/// по умолчанию; старые 11/13-символьные строки поддерживаются).
 pub fn cols_from_str(s: &str) -> Vec<bool> {
     let mut v = Vec::with_capacity(COL_COUNT);
     for ch in s.chars().take(COL_COUNT) {
         v.push(ch == '1');
     }
     while v.len() < COL_COUNT {
-        // «Баланс» (индекс 7) в «Декарт 98» не показывался — по умолчанию скрыт
-        v.push(v.len() != 7);
+        // «Баланс/Остаток» (7) и «Остаток%» (13) по умолчанию скрыты.
+        v.push(v.len() != 7 && v.len() != 13);
     }
     v
 }
@@ -405,6 +461,9 @@ pub fn cols_to_str(v: &[bool]) -> String {
     let mut s = String::new();
     for &b in v.iter().take(COL_COUNT) {
         s.push(if b { '1' } else { '0' });
+    }
+    while s.len() < COL_COUNT {
+        s.push(if s.len() == 7 || s.len() == 13 { '0' } else { '1' });
     }
     s
 }
@@ -449,13 +508,20 @@ mod tests {
 
     #[test]
     fn cols_roundtrip() {
-        let v = cols_from_str("1010101010101");
+        let v = cols_from_str("10101010101010");
         assert_eq!(v.len(), COL_COUNT);
-        assert_eq!(cols_to_str(&v), "1010101010101");
-        // короткая строка добивается видимыми колонками, кроме скрытого «Баланса»
+        assert_eq!(cols_to_str(&v), "10101010101010");
+        // короткая строка добивается видимыми колонками, кроме «Баланса» и «Остатка%»
         let mut expected = vec![true; COL_COUNT];
-        expected[7] = false;
+        expected[COL_BALANCE] = false;
+        expected[COL_REMAIN_PCT] = false;
         assert_eq!(cols_from_str("1"), expected);
+        assert_eq!(cols_from_str(DEFAULT_COLS), expected);
+        // старая 11-символьная строка «Долгов» даёт полный пресет
+        assert!(bookmark_cols(2, "11111111111")[COL_REMAIN_PCT]);
+        assert!(bookmark_cols(2, "11111111111")[COL_BALANCE]);
+        // старая строка обычной закладки читается с добором по умолчанию
+        assert!(!bookmark_cols(0, "11111111111")[COL_REMAIN_PCT]);
     }
 
     #[test]

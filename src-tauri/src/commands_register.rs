@@ -17,6 +17,7 @@ macro_rules! register_commands {
             crate::commands::cmd_declaration::on_declaration_save_xml,
             crate::commands::cmd_declaration::on_declaration_cancel,
             crate::commands::cmd_ops::on_add_op,
+            crate::commands::cmd_ops::on_add_op_row,
             crate::commands::cmd_ops::on_edit_op,
             crate::commands::cmd_ops::on_delete_op,
             crate::commands::cmd_ops::on_transfer_op,

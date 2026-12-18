@@ -209,12 +209,13 @@ pub fn sort_rows(rows: &mut [OperationRow], col: i32, asc: bool) {
         4 => keyed(rows, asc, |r| r.destination.clone()),
         5 => keyed(rows, asc, |r| NumKey(parse_f64(&r.expense))),
         6 => keyed(rows, asc, |r| NumKey(parse_f64(&r.income))),
-        7 => keyed(rows, asc, |r| NumKey(parse_f64(&r.balance))),
+        7 => keyed(rows, asc, |r| NumKey(parse_f64(if r.remain.is_empty() { &r.balance } else { &r.remain }))),
         8 => keyed(rows, asc, |r| r.flags.clone()),
         9 => keyed(rows, asc, |r| r.notes.clone()),
         10 => keyed(rows, asc, |r| r.account.clone()),
         11 => keyed(rows, asc, |r| r.currency.clone()),
         12 => keyed(rows, asc, |r| NumKey(parse_f64(&r.rub))),
+        13 => keyed(rows, asc, |r| NumKey(parse_f64(&r.remain_pct))),
         _ => keyed(rows, asc, |r| r.id),
     }
 }

@@ -75,10 +75,11 @@ pub mod cmd_ops {
     use crate::calendars::{ cal_day_filter, cal_day_op, cal_next_filter, cal_next_op, cal_period_filter, cal_period_op, cal_prev_filter, cal_prev_op, change_close_table_popup, open_table_calc, open_table_calendar, period_changed, tcal_day, tcal_next, tcal_period, tcal_prev, tcalc_accept, tcalc_key };
     use crate::cells::{ cell_commit, sort_by_column };
     use crate::db::open_db;
-    use crate::ops::{ delete_op, detail_add_op, op_flag_toggled, op_props_cancel, op_props_clear_all, op_props_flag_toggled, op_props_save, op_props_select_all, op_props_settings, op_props_tab_selected, op_table_flag_save, op_table_flag_toggled, open_op_dialog, open_table_flags, refresh_after_change, save_op };
+    use crate::ops::{ add_op_inline, delete_op, detail_add_op, op_flag_toggled, op_props_cancel, op_props_clear_all, op_props_flag_toggled, op_props_save, op_props_select_all, op_props_settings, op_props_tab_selected, op_table_flag_save, op_table_flag_toggled, open_op_dialog, open_table_flags, refresh_after_change, save_op };
     use crate::tabs::{ select_row, toggle_expand, toggle_row };
 
         ui_cmd!(on_add_op() |ui_| { open_op_dialog(&ui_, "new"); });
+        ui_cmd!(on_add_op_row() |ui_| { add_op_inline(&ui_); });
         ui_cmd!(on_edit_op() |ui_| { open_op_dialog(&ui_, "edit"); });
         ui_cmd!(on_delete_op() |ui_| { delete_op(&ui_); });
         ui_cmd!(on_transfer_op() |ui_| { open_op_dialog(&ui_, "transfer"); });

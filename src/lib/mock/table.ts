@@ -148,8 +148,10 @@ export function headerClicked(col: number): Patches {
 				return -parseMoney(r.expense);
 			case 'income':
 				return parseMoney(r.income);
-			case 'balance':
-				return parseMoney(r.balance);
+	case 'balance':
+		return parseMoney(r.remain || r.balance);
+	case 'remainPct':
+		return parseMoney(r.remainPct);
 			case 'flags':
 				return r.flags;
 			default:

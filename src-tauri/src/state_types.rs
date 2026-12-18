@@ -60,6 +60,10 @@ pub struct OperationRow {
     pub income: String,
     /// Поле `balance` из описания интерфейса.
     pub balance: String,
+    /// Поле `remain` из описания интерфейса (остаток долга/ссуды).
+    pub remain: String,
+    /// Поле `remain-pct` из описания интерфейса (начисленные проценты).
+    pub remain_pct: String,
     /// Поле `category` из описания интерфейса.
     pub category: String,
     /// Поле `destination` из описания интерфейса.

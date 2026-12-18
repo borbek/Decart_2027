@@ -30,6 +30,8 @@ export interface OperationRow {
   expense: string;
   income: string;
   balance: string;
+  remain: string;
+  remainPct: string;
   category: string;
   destination: string;
   address: string;
@@ -452,6 +454,7 @@ export interface AppState {
   reportDialogVisible: boolean;
   reportViewerVisible: boolean;
   declarationDialogVisible: boolean;
+  declSectionsSetup: boolean;
   messageVisible: boolean;
   messageTitle: string;
   messageText: string;
@@ -564,6 +567,7 @@ export interface AppState {
   tableColExpense: boolean;
   tableColIncome: boolean;
   tableColBalance: boolean;
+  tableColRemainPct: boolean;
   tableColCurrency: boolean;
   tableColRub: boolean;
   tableColFlags: boolean;

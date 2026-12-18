@@ -1,18 +1,44 @@
 <script lang="ts">
-	import { appState, send } from '$lib/state/store.svelte';
-
-	const CTX = [
-		{ key: 'delete', label: 'Удалить' },
-		{ key: 'add', label: 'Добавить' },
-		{ key: 'group', label: 'Добавить в группу…' },
-		{ key: 'delete-marked', label: 'Удалить выделенные' },
-		{ key: 'group-marked', label: 'Поместить в группу выделенные…' },
-		{ key: 'toggle-debts', label: 'Долги/Ссуды (показать/скрыть)' },
-		{ key: 'toggle-visible', label: 'Показать/скрыть закладку' },
-	];
+	import { appState, send, patchOne } from '$lib/state/store.svelte';
+	import ContextMenu from './ContextMenu.svelte';
+	import type { CtxMenuItem } from '$lib/context-menu';
 
 	let menu = $state<{ x: number; y: number; idx: number } | null>(null);
 	let ctrl = $state(false);
+
+	const items = $derived.by((): CtxMenuItem[] => {
+		if (!menu) return [];
+		const tabs = appState.tabs ?? [];
+		const t = tabs[menu.idx];
+		const isRegular = !!t && t.isBookmark && t.icon === 0;
+		const isDecl = !!t && t.isBookmark && t.icon === 4;
+		const gotoChildren: CtxMenuItem[] = tabs.map((tab, i) => ({
+			id: `goto-${i}`,
+			label: tab.title,
+			checked: tab.isSelected,
+		}));
+		const hasDebts = tabs.some((tab) => tab.isBookmark && (tab.icon === 2 || tab.icon === 3));
+		const declChildren: CtxMenuItem[] = [
+			{ id: 'decl-open', label: 'Просмотр' },
+			{ id: 'decl-sections', label: 'Настройка разделов', checked: !!appState.declSectionsSetup },
+			{ separator: true },
+			{ id: 'decl-save', label: 'Сохранить...' },
+			{ id: 'decl-print', label: 'Печать на бланке...' },
+			{ separator: true },
+			{ id: 'decl-master', label: 'Мастер...' },
+		];
+		return [
+			{ id: 'goto', label: 'Перейти к', children: gotoChildren },
+			{ separator: true },
+			{ id: 'add', label: 'Добавить закладку' },
+			{ id: 'delete', label: 'Удалить закладку', disabled: !isRegular },
+			{ id: 'copy', label: 'Создать копию', disabled: !isRegular },
+			{ separator: true },
+			{ id: 'decl', label: 'Декларация', disabled: !isDecl, children: declChildren },
+			{ separator: true },
+			{ id: 'toggle-debts', label: 'Долги/ссуды', checked: hasDebts },
+		];
+	});
 
 	function select(idx: number, ctrlKey: boolean) {
 		void send(ctrlKey ? 'on_tab_ctrl_clicked' : 'on_tab_selected', { idx });
@@ -20,18 +46,49 @@
 
 	function onContext(e: MouseEvent, idx: number) {
 		e.preventDefault();
-		menu = { x: e.clientX, y: e.clientY, idx };
+		e.stopPropagation();
+		menu = {
+			x: Math.max(4, Math.min(e.clientX, window.innerWidth - 230)),
+			y: Math.max(4, Math.min(e.clientY, window.innerHeight - 320)),
+			idx,
+		};
 	}
 
-	function ctxPick(key: string) {
+	function onPick(id: string) {
 		if (!menu) return;
-		void send('on_tab_context', { idx: menu.idx, action: key });
+		const idx = menu.idx;
 		menu = null;
+		if (!id) return;
+		if (id.startsWith('goto-')) {
+			const i = Number(id.slice(5));
+			if (Number.isFinite(i)) void send('on_tab_selected', { idx: i });
+			return;
+		}
+		if (id === 'add' || id === 'delete' || id === 'copy' || id === 'toggle-debts') {
+			void send('on_tab_context', { idx, action: id });
+			return;
+		}
+		if (id === 'decl-open' || id === 'decl-master') {
+			void send('on_menu_action', { menu: 'masters', action: 'master-tax' });
+			return;
+		}
+		if (id === 'decl-save') {
+			void send('on_declaration_save_xml');
+			return;
+		}
+		if (id === 'decl-print') {
+			void send('on_declaration_save');
+			return;
+		}
+		if (id === 'decl-sections') {
+			const next = !appState.declSectionsSetup;
+			void patchOne('declSectionsSetup', next);
+			if (next) void send('on_menu_action', { menu: 'conf', action: 'settings-sections' });
+		}
 	}
 
-	function closeMenu(e: MouseEvent) {
-		const t = e.target as HTMLElement | null;
-		if (!t?.closest?.('.tab-context')) menu = null;
+	function closeMenu() {
+		menu = null;
 	}
 </script>
 
@@ -92,11 +149,5 @@
 </div>
 
 {#if menu}
-	<div class="tab-context" style="left:{menu.x}px; top:{menu.y}px">
-		{#each CTX as m (m.key)}
-			<button class="menu-item" onclick={() => ctxPick(m.key)}>
-				<span class="menu-title">{m.label}</span>
-			</button>
-		{/each}
-	</div>
+	<ContextMenu x={menu.x} y={menu.y} {items} onselect={onPick} />
 {/if}

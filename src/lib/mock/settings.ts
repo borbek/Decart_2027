@@ -82,7 +82,7 @@ const bookmarkDraft = (c: ComboItem) => ({
 	visible: true,
 	sortMode: 0,
 	applyFilter: false,
-	cols: '1111111111111',
+	cols: '11111110111110',
 	btype: 0,
 });
 

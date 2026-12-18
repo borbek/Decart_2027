@@ -7,11 +7,13 @@
 	import CalcPad from './CalcPad.svelte';
 	import CellDate from './CellDate.svelte';
 	import CellCombo from './CellCombo.svelte';
+	import ContextMenu from './ContextMenu.svelte';
+	import type { CtxMenuItem } from '$lib/context-menu';
 	import type { ComboItem } from '$lib/generated/types';
 
 	type ColKey =
 		| 'date' | 'account' | 'category' | 'contents' | 'address' | 'destination'
-		| 'expense' | 'income' | 'currency' | 'rub' | 'balance' | 'flags' | 'notes';
+		| 'expense' | 'income' | 'currency' | 'rub' | 'balance' | 'remainPct' | 'flags' | 'notes';
 
 	type ColDef = { key: ColKey; col: number; title: string; width: number; right?: boolean };
 
@@ -24,9 +26,10 @@
 		{ key: 'destination', col: 4, title: 'Назначение', width: 110 },
 		{ key: 'expense', col: 5, title: 'Расход', width: 96, right: true },
 		{ key: 'income', col: 6, title: 'Приход', width: 96, right: true },
+		{ key: 'balance', col: 7, title: 'Баланс', width: 96, right: true },
+		{ key: 'remainPct', col: 13, title: 'Остаток%', width: 96, right: true },
 		{ key: 'currency', col: 11, title: 'Валюта', width: 68 },
 		{ key: 'rub', col: 12, title: 'Рубли', width: 96, right: true },
-		{ key: 'balance', col: 7, title: 'Баланс', width: 96, right: true },
 		{ key: 'flags', col: 8, title: 'Метки', width: 90 },
 		{ key: 'notes', col: 9, title: 'Примечание', width: 150 },
 	];
@@ -43,6 +46,7 @@
 		currency: 'tableColCurrency',
 		rub: 'tableColRub',
 		balance: 'tableColBalance',
+		remainPct: 'tableColRemainPct',
 		flags: 'tableColFlags',
 		notes: 'tableColNotes',
 	};
@@ -54,6 +58,8 @@
 	// Прокручивается обёртка шапки (overflow: hidden), а не сам ряд .table-head.
 	let headWrapEl = $state<HTMLDivElement | null>(null);
 	let flagPop = $state<{ idx: number; x: number; y: number } | null>(null);
+	let headCtx = $state<{ x: number; y: number } | null>(null);
+	let rowCtx = $state<{ x: number; y: number; idx: number } | null>(null);
 	let calcPop = $state<{ row: number; col: number; x: number; y: number } | null>(null);
 	// Дата правится календарём, справочники — попапом с поиском.
 	let datePop = $state<{ row: number; x: number; y: number; value: string } | null>(null);
@@ -68,7 +74,120 @@
 	} | null>(null);
 
 	const rows = $derived((appState.ops ?? []) as OperationRow[]);
+	const activeTab = $derived((appState.tabs ?? []).find((t) => t.isSelected));
+	const debtTab = $derived(!!activeTab?.isBookmark && (activeTab.icon === 2 || activeTab.icon === 3));
+	const accountTab = $derived(!!activeTab && !activeTab.isBookmark);
 	const visibleCols = $derived(DEFAULT_COLS.filter((c) => !!appState[VISIBILITY[c.key]]));
+
+	function colTitle(def: ColDef): string {
+		if (def.key === 'account' && (debtTab || accountTab)) return 'Карта';
+		if (def.key === 'balance' && debtTab) return 'Остаток';
+		return def.title;
+	}
+
+	const headCtxItems = $derived.by((): CtxMenuItem[] =>
+		DEFAULT_COLS.map((def) => ({
+			id: `col-${def.col}`,
+			label: colTitle(def),
+			checked: !!appState[VISIBILITY[def.key]],
+		})),
+	);
+
+	const rowCtxItems: CtxMenuItem[] = [
+		{ id: 'cut', label: 'Вырезать' },
+		{ id: 'copy', label: 'Скопировать' },
+		{ id: 'paste', label: 'Вставить' },
+		{ separator: true },
+		{ id: 'add', label: 'Добавить' },
+		{ id: 'delete', label: 'Удалить' },
+		{ separator: true },
+		{ id: 'detail', label: 'Детализировать' },
+		{ id: 'undetail', label: 'Удалить детализацию' },
+		{ separator: true },
+		{ id: 'period', label: 'Периодичность...' },
+		{ id: 'period-cancel', label: 'Отменить периодичность' },
+		{ separator: true },
+		{
+			id: 'bank',
+			label: 'Банк',
+			children: [
+				{ id: 'bank-load', label: 'Загрузить выписку' },
+				{ id: 'bank-send', label: 'Отправить платежи' },
+			],
+		},
+		{ separator: true },
+		{ id: 'props', label: 'Свойства...' },
+	];
+
+	function openHeadCtx(e: MouseEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+		headCtx = {
+			x: Math.max(4, Math.min(e.clientX, window.innerWidth - 230)),
+			y: Math.max(4, Math.min(e.clientY, window.innerHeight - 360)),
+		};
+	}
+
+	function headPick(id: string) {
+		headCtx = null;
+		if (!id) return;
+		const col = Number(id.replace('col-', ''));
+		if (Number.isFinite(col)) void send('on_menu_action', { menu: 'bm-cols', action: `bm-col-${col}` });
+	}
+
+	function openRowCtx(e: MouseEvent, idx: number) {
+		e.preventDefault();
+		e.stopPropagation();
+		void send('on_row_selected', { idx });
+		rowCtx = {
+			x: Math.max(4, Math.min(e.clientX, window.innerWidth - 230)),
+			y: Math.max(4, Math.min(e.clientY, window.innerHeight - 420)),
+			idx,
+		};
+	}
+
+	function rowPick(id: string) {
+		rowCtx = null;
+		if (!id) return;
+		switch (id) {
+			case 'cut':
+				void send('on_menu_action', { menu: 'edit', action: 'op-cut' });
+				break;
+			case 'copy':
+				void send('on_menu_action', { menu: 'edit', action: 'op-copy' });
+				break;
+			case 'paste':
+				void send('on_menu_action', { menu: 'edit', action: 'op-paste' });
+				break;
+			case 'add':
+				void send('on_add_op_row');
+				break;
+			case 'delete':
+				void send('on_menu_action', { menu: 'ops', action: 'delete-op' });
+				break;
+			case 'detail':
+				void send('on_menu_action', { menu: 'ops', action: 'detail-op' });
+				break;
+			case 'undetail':
+				void send('on_menu_action', { menu: 'ops', action: 'undetail-op' });
+				break;
+			case 'period':
+				void send('on_menu_action', { menu: 'ops', action: 'op-period' });
+				break;
+			case 'period-cancel':
+				void send('on_menu_action', { menu: 'ops', action: 'op-period-cancel' });
+				break;
+			case 'bank-load':
+				void send('on_menu_action', { menu: 'ops-bank', action: 'bank-load' });
+				break;
+			case 'bank-send':
+				void send('on_menu_action', { menu: 'ops-bank', action: 'bank-send' });
+				break;
+			case 'props':
+				void send('on_menu_action', { menu: 'ops', action: 'op-props' });
+				break;
+		}
+	}
 	const totalWidth = $derived(
 		32 + visibleCols.reduce((sum, c) => sum + (widths[c.key] ?? c.width), 0),
 	);
@@ -89,6 +208,15 @@
 		const count = rows.length;
 		// get() намеренно: подписка на хранилище здесь создала бы цикл «чтение-запись».
 		get(virtualizer).setOptions({ count });
+	});
+
+	$effect(() => {
+		const idx = appState.opEnsureRow;
+		if (idx >= 0 && idx < rows.length) {
+			requestAnimationFrame(() => {
+				get(virtualizer).scrollToIndex(idx, { align: 'end' });
+			});
+		}
 	});
 
 	function headClass(r: OperationRow): string {
@@ -170,7 +298,7 @@
 		// У обычных строк-заголовков дата не редактируется, метки — только одиночным кликом.
 		if (def.key === 'date' && head && !isDebt) return;
 		if (def.key === 'flags') return;
-		if (def.key === 'account' || def.key === 'currency' || def.key === 'rub' || def.key === 'balance') return;
+		if (def.key === 'account' || def.key === 'currency' || def.key === 'rub' || def.key === 'balance' || def.key === 'remainPct') return;
 		if (!isEditable(r)) return;
 		ignoreBlur = false;
 		void send('on_row_selected', { idx });
@@ -262,7 +390,15 @@
 
 	function closePops(e: MouseEvent) {
 		const t = e.target as HTMLElement | null;
-		if (!t) return;
+		if (!t) {
+			headCtx = null;
+			rowCtx = null;
+			return;
+		}
+		if (!t.closest('.ctx-menu')) {
+			headCtx = null;
+			rowCtx = null;
+		}
 		if (t.closest('.flags-popup, .calc-popup, .date-popup, .combo-popup, .td')) return;
 		flagPop = null;
 		calcPop = null;
@@ -284,6 +420,7 @@
 					style="width:{widths[def.key] ?? def.width}px; flex:0 0 {widths[def.key] ?? def.width}px"
 					role="columnheader"
 					tabindex="0"
+					oncontextmenu={openHeadCtx}
 					onclick={() => void send('on_header_clicked', { col: def.col })}
 					onkeydown={(e) => {
 						if (e.key === 'Enter' || e.key === ' ') {
@@ -293,7 +430,7 @@
 					}}
 				>
 					<span class="th-title">
-						{def.title}
+						{colTitle(def)}
 						<span class="th-arrow">{appState.sortArrows?.[def.col] ?? ''}</span>
 					</span>
 					<button
@@ -320,6 +457,7 @@
 						role="row"
 						tabindex="-1"
 						aria-selected={r.isSelected}
+						oncontextmenu={(e) => openRowCtx(e, vi.index)}
 						onclick={() => void send('on_row_selected', { idx: vi.index })}
 						onkeydown={(e) => {
 							if (e.key === 'Enter') void send('on_row_selected', { idx: vi.index });
@@ -410,7 +548,9 @@
 								{:else if def.key === 'rub'}
 									<span>{r.detailRole === 2 ? '' : r.rub}</span>
 								{:else if def.key === 'balance'}
-									<span>{r.detailRole === 2 ? '' : r.balance}</span>
+									<span>{r.detailRole === 2 ? '' : debtTab ? r.remain : r.balance}</span>
+								{:else if def.key === 'remainPct'}
+									<span>{r.detailRole === 2 ? '' : r.remainPct}</span>
 								{/if}
 							</div>
 						{/each}
@@ -424,6 +564,14 @@
 		<div class="table-hint">Нет операций. Добавьте операцию панелью инструментов.</div>
 	{/if}
 </div>
+
+{#if headCtx}
+	<ContextMenu x={headCtx.x} y={headCtx.y} items={headCtxItems} onselect={headPick} />
+{/if}
+
+{#if rowCtx}
+	<ContextMenu x={rowCtx.x} y={rowCtx.y} items={rowCtxItems} onselect={rowPick} />
+{/if}
 
 {#if datePop}
 	<CellDate

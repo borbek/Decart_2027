@@ -161,6 +161,8 @@ function buildOps(): { ops: OperationRow[]; values: Map<number, number>; balance
 			expense: raw.value < 0 ? money(Math.abs(raw.value)) : '',
 			income: raw.value > 0 ? money(raw.value) : '',
 			balance: money(running),
+			remain: '',
+			remainPct: '',
 			category: raw.category,
 			destination: raw.destination,
 			address: raw.address,
@@ -240,7 +242,7 @@ function fullState(): MockData {
 			opCount: `${ops.length} операций`,
 			filter: 'Фильтр не задан',
 		},
-		sortArrows: ['▼', '', '', '', '', '', '', '', '', '', '', '', ''],
+		sortArrows: ['▼', '', '', '', '', '', '', '', '', '', '', '', '', ''],
 		viewTabsTop: true,
 		viewTabIcons: true,
 		viewToolbar: true,
@@ -257,6 +259,7 @@ function fullState(): MockData {
 		tableColExpense: true,
 		tableColIncome: true,
 		tableColBalance: false,
+		tableColRemainPct: false,
 		tableColCurrency: true,
 		tableColRub: true,
 		tableColFlags: true,
@@ -325,12 +328,14 @@ function fullState(): MockData {
 	// Настройки: списки и черновики.
 	s.settingsBookmarks = [item(1, 'Расходы'), item(2, 'Продукты'), item(3, 'Транспорт'), item(4, 'Доходы'), item(5, 'Итоги месяца')];
 	s.settingsBookmarkSelect = 0;
-	s.settingsBookmarkDraft = { id: 1, name: 'Расходы', visible: true, sortMode: 0, applyFilter: false, cols: '1111111111111', btype: 0 };
+	s.settingsBookmarkDraft = { id: 1, name: 'Расходы', visible: true, sortMode: 0, applyFilter: false, cols: '11111110111110', btype: 0 };
 	s.settingsBookmarkCols = [
-		'Дата', 'Счет/Карта', 'Категория', 'Содержание', 'Адресат', 'Назначение', 'Расход',
-		'Приход', 'Валюта', 'Рубли', 'Баланс', 'Метки', 'Примечание',
+		'Дата', 'Категория', 'Содержание', 'Адресат', 'Назначение', 'Расход', 'Приход',
+		'Баланс', 'Метки', 'Примечание', 'Счет/Карта', 'Валюта', 'Рубли', 'Остаток%',
 	];
-	s.settingsBookmarkColChecked = s.settingsBookmarkCols.map(() => true);
+	s.settingsBookmarkColChecked = [
+		true, true, true, true, true, true, true, false, true, true, true, true, true, false,
+	];
 
 	s.settingsSections = [item(1, 'Личные финансы'), item(2, 'Работа'), item(3, 'Семья')];
 	s.settingsSectionSelect = 0;
@@ -473,6 +478,8 @@ function fullState(): MockData {
 			expense: c.expense,
 			income: '',
 			balance: '',
+			remain: '',
+			remainPct: '',
 			category: c.category,
 			destination: parent.destination,
 			address: parent.address,

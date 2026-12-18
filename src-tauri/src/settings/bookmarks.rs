@@ -7,7 +7,7 @@ use crate::ui_model::ListModel;
 use rusqlite::Connection;
 use crate::{ BookmarkDraft, ComboItem, MainWindow };
 use crate::db::open_db;
-use crate::helpers::{ cols_from_str, cols_to_str, to_ss };
+use crate::helpers::{ bookmark_cols, cols_from_str, cols_to_str, to_ss, COLS_REGULAR };
 use crate::model::Bookmark;
 use crate::store::{ BookmarkRepo, Repository };
 use crate::tabs::refresh_tabs;
@@ -66,10 +66,12 @@ fn refresh_bookmark_names(ui: &MainWindow, conn: &Connection) {
 }
 
 // ---------- reset_draft ----------
-/// Сбрасывает черновик закладки; все колонки включены.
+/// Сбрасывает черновик закладки; колонки — пресет обычной закладки.
 pub fn reset_draft(ui: &MainWindow) {
-    ui.set_settings_bookmark_draft(BookmarkDraft::default());
-    set_col_checked(ui, &[true; crate::helpers::COL_COUNT]);
+    let mut d = BookmarkDraft::default();
+    d.cols = to_ss(COLS_REGULAR);
+    ui.set_settings_bookmark_draft(d);
+    set_col_checked(ui, &cols_from_str(COLS_REGULAR));
 }
 
 // ---------- set_col_checked ----------
@@ -109,7 +111,7 @@ pub fn load_bookmark(ui: &MainWindow, conn: &Connection, id: i64) {
             cols: to_ss(&b.cols),
         };
         ui.set_settings_bookmark_draft(d);
-        set_col_checked(ui, &cols_from_str(&b.cols));
+        set_col_checked(ui, &bookmark_cols(b.btype, &b.cols));
     }
 }
 
