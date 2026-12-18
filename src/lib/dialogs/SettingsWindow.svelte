@@ -79,7 +79,7 @@
 {#snippet refList(items: ComboItem[], selected: number, onSelect: (i: number) => void, width = 260)}
 	<div class="list-pane" style="width:{width}px; flex:0 0 {width}px">
 		{#each items ?? [] as item, i (`${item.id}#${i}`)}
-			<button class="list-pane-row" data-selected={i === selected} onclick={() => onSelect(i)}>
+			<button class="list-pane-row" data-selected={i === selected} title={item.text} onclick={() => onSelect(i)}>
 				{item.text}
 			</button>
 		{/each}

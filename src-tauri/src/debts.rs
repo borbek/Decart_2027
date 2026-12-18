@@ -94,9 +94,9 @@ fn category(conn: &Connection, kind: i64, role: i64) -> i64 {
     let (name, direction) = match (kind, role) {
         (KIND_LOAN, 0) => ("Ссуда", 1),
         (KIND_LOAN, 1) => ("Возврат ссуды", 0),
-        (KIND_LOAN, _) => ("% по ссуде", 0),
+        (KIND_LOAN, _) => ("Начисление % (доход)", 0),
         (_, 1) => ("Возврат долга", 1),
-        (_, 2) => ("% по долгу", 1),
+        (_, 2) => ("Начисление % (расход)", 1),
         _ => ("Долг", 0),
     };
     if let Ok(id) = conn.query_row("SELECT id FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| r.get(0)) {
@@ -521,7 +521,7 @@ mod tests {
             ensure_categories(&conn);
         }
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM categories WHERE name IN ('Долг','Возврат долга','% по долгу','Ссуда','Возврат ссуды','% по ссуде')", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM categories WHERE name IN ('Долг','Возврат долга','Начисление % (расход)','Ссуда','Возврат ссуды','Начисление % (доход)')", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 6);
     }

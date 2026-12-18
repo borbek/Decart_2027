@@ -55,13 +55,13 @@ fn days_between(from: &str, to: &str) -> i64 {
 }
 
 // ---------- income_category ----------
-/// Категория «Начисление %» (доход); создаётся при первом использовании.
+/// Категория «Начисление % (доход)»; создаётся при первом использовании.
 fn income_category(conn: &Connection) -> i64 {
-    if let Ok(id) = conn.query_row("SELECT id FROM categories WHERE name = 'Начисление %' LIMIT 1", [], |r| r.get(0)) {
+    if let Ok(id) = conn.query_row("SELECT id FROM categories WHERE name = 'Начисление % (доход)' LIMIT 1", [], |r| r.get(0)) {
         return id;
     }
     let _ = conn.execute_logged(
-        "INSERT INTO categories (name, parent_id, direction) VALUES ('Начисление %', 0, 0)",
+        "INSERT INTO categories (name, parent_id, direction) VALUES ('Начисление % (доход)', 0, 0)",
         [],
     );
     conn.last_insert_rowid()

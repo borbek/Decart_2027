@@ -38,33 +38,40 @@ pub struct UiOpRow {
     pub flags: Vec<OpFlagRef>,
 }
 
-// ---------- empty_row ----------
-/// Пустая строка-заглушка для обмена строк через `std::mem::replace`.
-fn empty_row() -> UiOpRow {
-    UiOpRow {
-        id: 0,
-        date: String::new(),
-        contents: String::new(),
-        notes: String::new(),
-        amount: String::new(),
-        expense: String::new(),
-        income: String::new(),
-        balance: String::new(),
-        is_income: false,
-        is_unconfirmed: false,
-        is_expanded: false,
-        is_selected: false,
-        category: String::new(),
-        destination: String::new(),
-        address: String::new(),
-        account: String::new(),
-        currency: String::new(),
-        rub: String::new(),
-        detail_role: 0,
-        group_id: 0,
-        child_count: 0,
-        flags: Vec::new(),
+// ---------- Amounts ----------
+/// Форматирование сумм и обозначения валют. Карта валют читается один раз,
+/// поэтому суммы строк форматируются без запроса к БД на каждую строку.
+struct Amounts {
+    /// id валюты -> (число знаков, краткое обозначение)
+    currencies: HashMap<i64, (i32, String)>,
+    /// id национальной валюты
+    national: i64,
+}
+
+impl Amounts {
+    fn load(conn: &Connection) -> Self {
+        Self { currencies: currency_map(conn), national: national_currency_id(conn) }
     }
+
+    /// Сумма по числу знаков валюты.
+    fn fmt(&self, v: f64, cur: i64) -> String {
+        format_amount_digits(v, self.currencies.get(&cur).map(|c| c.0).unwrap_or(2))
+    }
+
+    /// Краткое обозначение валюты.
+    fn name(&self, cur: i64) -> String {
+        self.currencies.get(&cur).map(|c| c.1.clone()).unwrap_or_default()
+    }
+}
+
+// ---------- GroupMeta ----------
+/// Минимум по операции, нужный для группировки детализации после сборки
+/// базовых строк: идентификатор группы, сумма, направление и валюта.
+struct GroupMeta {
+    group_id: i64,
+    sum: f64,
+    is_income: bool,
+    currency_id: i64,
 }
 
 // ---------- build_rows ----------
@@ -77,6 +84,7 @@ pub fn build_rows(conn: &Connection, filter: &OpFilter, expanded: &HashSet<i64>)
 // ---------- build_rows_result ----------
 /// То же, что [`build_rows`], но ошибка запроса возвращается вызывающему:
 /// таблица не должна очищаться из-за сбоя чтения (например, «база занята»).
+/// Шаги: загрузка -> базовые строки (баланс, «Рубли») -> группы -> метки.
 pub fn build_rows_result(
     conn: &Connection,
     filter: &OpFilter,
@@ -87,108 +95,147 @@ pub fn build_rows_result(
         return Ok(Vec::new());
     }
 
-    // валюты читаются один раз: форматирование сумм и обозначение валюты
-    // берутся из карты, а не запросом на каждую строку/сумму
-    let currencies = currency_map(conn);
-    let fmt = |v: f64, cur: i64| {
-        format_amount_digits(v, currencies.get(&cur).map(|c| c.0).unwrap_or(2))
+    let amounts = Amounts::load(conn);
+    let (rows, rub_raw, metas) = base_rows(conn, list, &amounts);
+    let mut out = expand_groups(&metas, rows, &rub_raw, expanded, &amounts);
+    attach_flags(conn, &mut out);
+    Ok(out)
+}
+
+// ---------- base_rows ----------
+/// Базовые строки без группировки: бегущий баланс, «Рубли» и данные для групп.
+/// `list` потребляется, поэтому строки переезжают в строки таблицы без
+/// клонирования. Возвращает строки, рублёвый эквивалент (None — курса нет)
+/// и компактные данные для группировки.
+fn base_rows(
+    conn: &Connection,
+    list: Vec<ops::RawOp>,
+    amounts: &Amounts,
+) -> (Vec<UiOpRow>, Vec<Option<f64>>, Vec<GroupMeta>) {
+    let national = amounts.national;
+    // «Рубли» и «Баланс» — в национальной валюте: суммы разных валют
+    // складывать напрямую нельзя, поэтому каждая операция пересчитывается
+    // по курсу на свою дату. Нет курса — нет и рублёвой цифры.
+    let rates = RateRepo.rate_table(conn).unwrap_or_default();
+    let to_national = |o: &ops::RawOp| -> Option<f64> {
+        let signed = if o.is_income { o.sum } else { -o.sum };
+        if o.currency_id == national {
+            Some(signed)
+        } else {
+            rub_rate_opt(&rates, o.currency_id, &o.date).map(|r| signed * r)
+        }
     };
-    let national = national_currency_id(conn);
 
-    let mut rows: Vec<UiOpRow> = Vec::with_capacity(list.len());
-    // Рублёвый эквивалент операции со знаком: None — курса нет вовсе.
-    let mut rub_raw: Vec<Option<f64>> = Vec::with_capacity(list.len());
-    {
-        // «Рубли» и «Баланс» — в национальной валюте: суммы разных валют
-        // складывать напрямую нельзя, поэтому каждая операция пересчитывается
-        // по курсу на свою дату. Нет курса — нет и рублёвой цифры.
-        let rates = RateRepo.rate_table(conn).unwrap_or_default();
-        let to_national = |o: &ops::RawOp| -> Option<f64> {
-            let signed = if o.is_income { o.sum } else { -o.sum };
-            if o.currency_id == national {
-                Some(signed)
-            } else {
-                rub_rate_opt(&rates, o.currency_id, &o.date).map(|r| signed * r)
-            }
+    // бегущий баланс: операции приходят DESC (свежие сверху)
+    let total: f64 = list.iter().filter_map(to_national).sum();
+    let mut running = total;
+
+    let cap = list.len();
+    let mut rows: Vec<UiOpRow> = Vec::with_capacity(cap);
+    let mut rub_raw: Vec<Option<f64>> = Vec::with_capacity(cap);
+    let mut metas: Vec<GroupMeta> = Vec::with_capacity(cap);
+    for o in list {
+        let signed = to_national(&o);
+        let balance = match signed {
+            // отрицательный ноль печатать не надо
+            Some(_) => amounts.fmt(if running == 0.0 { 0.0 } else { running }, national),
+            None => String::new(),
         };
-
-        // бегущий баланс: операции приходят DESC (свежие сверху)
-        let total: f64 = list.iter().filter_map(|o| to_national(o)).sum();
-        let mut running = total;
-        for o in &list {
-            let signed = to_national(o);
-            let balance = match signed {
-                // отрицательный ноль печатать не надо
-                Some(_) => fmt(if running == 0.0 { 0.0 } else { running }, national),
-                None => String::new(),
-            };
-            if let Some(v) = signed {
-                running -= v;
-            }
-            rub_raw.push(signed);
-            rows.push(UiOpRow {
-                id: o.id,
-                date: o.date.clone(),
-                contents: o.contents.clone(),
-                notes: o.notes.clone(),
-                amount: fmt(o.sum, o.currency_id),
-                // нулевую сумму не показываем: у новой строки возврата колонки пустые
-                expense: if o.is_income || o.sum == 0.0 { String::new() } else { fmt(o.sum, o.currency_id) },
-                income: if !o.is_income || o.sum == 0.0 { String::new() } else { fmt(o.sum, o.currency_id) },
-                balance,
-                is_income: o.is_income,
-                is_unconfirmed: !o.is_confirmed,
-                is_expanded: false,
-                is_selected: false,
-                category: o.category.clone(),
-                destination: o.destination.clone(),
-                address: o.address.clone(),
-                account: o.account.clone(),
-                currency: currencies.get(&o.currency_id).map(|c| c.1.clone()).unwrap_or_default(),
-                // «Рубли» — рублёвый эквивалент самой суммы; направление показывают
-                // колонки «Расход»/«Приход», поэтому знак здесь не дублируем
-                rub: signed.map(|v| fmt(v.abs(), national)).unwrap_or_default(),
-                detail_role: 0,
-                group_id: o.group_id,
-                child_count: 0,
-                flags: Vec::new(),
-            });
+        if let Some(v) = signed {
+            running -= v;
         }
+        // сумма форматируется один раз; «Расход»/«Приход» делят готовое значение
+        let amt = amounts.fmt(o.sum, o.currency_id);
+        let (expense, income) = match (o.sum == 0.0, o.is_income) {
+            // нулевую сумму не показываем: у новой строки возврата колонки пустые
+            (true, _) => (String::new(), String::new()),
+            (false, true) => (String::new(), amt.clone()),
+            (false, false) => (amt.clone(), String::new()),
+        };
+        metas.push(GroupMeta {
+            group_id: o.group_id,
+            sum: o.sum,
+            is_income: o.is_income,
+            currency_id: o.currency_id,
+        });
+        rub_raw.push(signed);
+        rows.push(UiOpRow {
+            id: o.id,
+            date: o.date,
+            contents: o.contents,
+            notes: o.notes,
+            amount: amt,
+            expense,
+            income,
+            balance,
+            is_income: o.is_income,
+            is_unconfirmed: !o.is_confirmed,
+            is_expanded: false,
+            is_selected: false,
+            category: o.category,
+            destination: o.destination,
+            address: o.address,
+            account: o.account,
+            currency: amounts.name(o.currency_id),
+            // «Рубли» — рублёвый эквивалент самой суммы; направление показывают
+            // колонки «Расход»/«Приход», поэтому знак здесь не дублируем
+            rub: signed.map(|v| amounts.fmt(v.abs(), national)).unwrap_or_default(),
+            detail_role: 0,
+            group_id: o.group_id,
+            child_count: 0,
+            flags: Vec::new(),
+        });
     }
+    (rows, rub_raw, metas)
+}
 
-    // группировка детализации: синтетическая строка-заголовок + (при раскрытии)
-    // операции группы
+// ---------- expand_groups ----------
+/// Сворачивает детализацию: синтетический заголовок группы и (при раскрытии)
+/// строки-детали под ним. Строки переносятся через слоты `Option`, поэтому
+/// строка-заглушка больше не нужна.
+fn expand_groups(
+    metas: &[GroupMeta],
+    rows: Vec<UiOpRow>,
+    rub_raw: &[Option<f64>],
+    expanded: &HashSet<i64>,
+    amounts: &Amounts,
+) -> Vec<UiOpRow> {
+    let national = amounts.national;
+    let mut slots: Vec<Option<UiOpRow>> = rows.into_iter().map(Some).collect();
+
+    // индексы операций каждой группы детализации
     let mut groups: HashMap<i64, Vec<usize>> = HashMap::new();
-    for (i, o) in list.iter().enumerate() {
-        if o.group_id > 0 {
-            groups.entry(o.group_id).or_default().push(i);
+    for (i, m) in metas.iter().enumerate() {
+        if m.group_id > 0 {
+            groups.entry(m.group_id).or_default().push(i);
         }
     }
+
     let mut emitted: HashSet<i64> = HashSet::new();
-    let mut out: Vec<UiOpRow> = Vec::with_capacity(rows.len());
-    for i in 0..rows.len() {
-        // group_id берём из исходного списка: строки в `rows` могут быть
-        // заменены заглушкой при переносе в `out` (детали раскрытой группы)
-        let g = list[i].group_id;
+    let mut out: Vec<UiOpRow> = Vec::with_capacity(slots.len() + expanded.len());
+    for i in 0..slots.len() {
+        let g = metas[i].group_id;
         if g <= 0 {
-            out.push(std::mem::replace(&mut rows[i], empty_row()));
+            out.push(slots[i].take().expect("обычная строка переносится один раз"));
             continue;
         }
         if !emitted.insert(g) {
             continue;
         }
         let members = &groups[&g];
-        let exp: f64 = members.iter().map(|&k| if rows[k].is_income { 0.0 } else { list[k].sum }).sum();
-        let inc: f64 = members.iter().map(|&k| if rows[k].is_income { list[k].sum } else { 0.0 }).sum();
-        let cur = list[members[0]].currency_id;
+        let exp: f64 = members.iter().map(|&k| if metas[k].is_income { 0.0 } else { metas[k].sum }).sum();
+        let inc: f64 = members.iter().map(|&k| if metas[k].is_income { metas[k].sum } else { 0.0 }).sum();
+        let cur = metas[members[0]].currency_id;
         let is_open = expanded.contains(&g);
-        let head_sel = members.iter().any(|&k| rows[k].is_selected);
+        let head_sel = members.iter().any(|&k| slots[k].as_ref().is_some_and(|r| r.is_selected));
         // Долг/ссуда: заголовок группы — операция выдачи (не возврат);
         // она сохраняет все введённые поля (содержание, примечание, метки),
         // а детализация лишь раскрывает возвраты под ней.
-        let debt_parent = members.iter().copied().find(|&k| matches!(rows[k].category.as_str(), "Долг" | "Ссуда"));
+        let debt_parent = members.iter().copied().find(|&k| {
+            matches!(slots[k].as_ref().map(|r| r.category.as_str()), Some("Долг" | "Ссуда"))
+        });
         let head = if let Some(pk) = debt_parent {
-            let mut h = std::mem::replace(&mut rows[pk], empty_row());
+            let mut h = slots[pk].take().expect("строка долга переносится один раз");
             // реальный id: строка долга/ссуды редактируется как обычная,
             // а группа нужна только для раскрытия возвратов
             h.is_selected = head_sel;
@@ -198,15 +245,15 @@ pub fn build_rows_result(
             h.child_count = (members.len() as i32) - 1;
             h
         } else {
-            let first = &rows[members[0]];
+            let first = slots[members[0]].as_ref().expect("строка группы ещё не перенесена");
             UiOpRow {
                 id: -g,
                 date: first.date.clone(),
                 contents: String::new(),
                 notes: String::new(),
                 amount: String::new(),
-                expense: if exp != 0.0 { fmt(exp, cur) } else { String::new() },
-                income: if inc != 0.0 { fmt(inc, cur) } else { String::new() },
+                expense: if exp != 0.0 { amounts.fmt(exp, cur) } else { String::new() },
+                income: if inc != 0.0 { amounts.fmt(inc, cur) } else { String::new() },
                 balance: first.balance.clone(),
                 is_income: false,
                 is_unconfirmed: false,
@@ -221,7 +268,7 @@ pub fn build_rows_result(
                 rub: {
                     let known: Vec<f64> = members.iter().filter_map(|&k| rub_raw[k]).collect();
                     let sum: f64 = known.iter().sum();
-                    if known.is_empty() { String::new() } else { fmt(if sum == 0.0 { 0.0 } else { sum }, national) }
+                    if known.is_empty() { String::new() } else { amounts.fmt(if sum == 0.0 { 0.0 } else { sum }, national) }
                 },
                 detail_role: 1,
                 group_id: g,
@@ -236,7 +283,7 @@ pub fn build_rows_result(
                 if Some(k) == debt_parent {
                     continue;
                 }
-                let mut child = std::mem::replace(&mut rows[k], empty_row());
+                let mut child = slots[k].take().expect("строка-деталь переносится один раз");
                 child.detail_role = 2;
                 child.group_id = g;
                 child.date = String::new();
@@ -245,26 +292,29 @@ pub fn build_rows_result(
             }
         }
     }
+    out
+}
 
-    // метки на строку (иконки/цвета): один запрос на пачку строк вместо
-    // запроса на каждую операцию
+// ---------- attach_flags ----------
+/// Метки на строку (иконки/цвета): один запрос на пачку строк вместо запроса
+/// на каждую операцию. Сбой чтения меток не роняет таблицу.
+fn attach_flags(conn: &Connection, out: &mut [UiOpRow]) {
     let ids: Vec<i64> = out.iter().filter(|o| o.detail_role != 1).map(|o| o.id).collect();
-    if let Ok(flat) = ops::flags_for_ops(conn, &ids) {
-        let mut flag_map: HashMap<i64, Vec<OpFlagRef>> = HashMap::new();
-        for f in flat {
-            flag_map.entry(f.operation_id).or_default().push(f);
+    let Ok(flat) = ops::flags_for_ops(conn, &ids) else {
+        return;
+    };
+    let mut flag_map: HashMap<i64, Vec<OpFlagRef>> = HashMap::new();
+    for f in flat {
+        flag_map.entry(f.operation_id).or_default().push(f);
+    }
+    for o in out.iter_mut() {
+        if o.detail_role == 1 {
+            continue;
         }
-        for o in out.iter_mut() {
-            if o.detail_role == 1 {
-                continue;
-            }
-            if let Some(items) = flag_map.remove(&o.id) {
-                o.flags = items;
-            }
+        if let Some(items) = flag_map.remove(&o.id) {
+            o.flags = items;
         }
     }
-
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -279,7 +329,13 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         init_db(&conn).unwrap();
         let a: i64 = conn.query_row("SELECT id FROM accounts LIMIT 1", [], |r| r.get(0)).unwrap();
-        let cat: i64 = conn.query_row("SELECT id FROM categories LIMIT 1", [], |r| r.get(0)).unwrap();
+        let cat: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name NOT IN ('Долг','Ссуда','Возврат долга','Возврат ссуды') ORDER BY id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         let cur: i64 = conn.query_row("SELECT currency_id FROM accounts WHERE id = ?1", params![a], |r| r.get(0)).unwrap();
         (conn, a, cat, cur)
     }

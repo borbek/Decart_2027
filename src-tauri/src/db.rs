@@ -618,8 +618,37 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         ",
     )?;
 
+    migrate_categories(conn);
     seed(conn)?;
     Ok(())
+}
+
+// ---------- migrate_categories ----------
+/// Совместимость со старыми базами: служебные категории процентов
+/// переименовываются в новые имена. Переименование сохраняет id, поэтому
+/// ссылки операций не меняются; если новое имя уже есть, старая категория
+/// остаётся как есть — дублей не создаём.
+fn migrate_categories(conn: &Connection) {
+    for (old, new) in [
+        ("% по долгу", "Начисление % (расход)"),
+        ("% по ссуде", "Начисление % (доход)"),
+        ("Начисление %", "Начисление % (доход)"),
+    ] {
+        let has_new: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM categories WHERE name = ?1)",
+                params![new],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if has_new {
+            continue;
+        }
+        let _ = conn.execute_logged(
+            "UPDATE categories SET name = ?1 WHERE name = ?2",
+            params![new, old],
+        );
+    }
 }
 
 // ---------- seed ----------
@@ -653,13 +682,13 @@ pub fn seed(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute_batch(
             "
             INSERT INTO categories (name, parent_id, direction) VALUES
-                ('Зарплата', 0, 0),
-                ('Прочие доходы', 0, 0),
-                ('Продукты', 0, 1),
-                ('Транспорт', 0, 1),
-                ('Жильё', 0, 1),
-                ('Одежда', 0, 1),
-                ('Развлечения', 0, 1);
+                ('Долг', 0, 0),
+                ('Начисление % (доход)', 0, 0),
+                ('Начисление % (расход)', 0, 1),
+                ('Перевод со счета', 0, 2),
+                ('Приход', 0, 0),
+                ('Расход', 0, 1),
+                ('Ссуда', 0, 1);
             ",
         )?;
     }

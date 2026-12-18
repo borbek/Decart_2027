@@ -66,9 +66,9 @@ fn ensure_debt_bookmarks(conn: &Connection) {
 /// id системных категорий долга (kind=0) или ссуды (kind=1).
 fn debt_category_ids(conn: &Connection, kind: i64) -> Vec<i32> {
     let names: [&str; 3] = if kind == 1 {
-        ["Ссуда", "Возврат ссуды", "% по ссуде"]
+        ["Ссуда", "Возврат ссуды", "Начисление % (доход)"]
     } else {
-        ["Долг", "Возврат долга", "% по долгу"]
+        ["Долг", "Возврат долга", "Начисление % (расход)"]
     };
     let mut ids = Vec::new();
     for name in names {
