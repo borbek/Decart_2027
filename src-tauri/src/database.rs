@@ -152,16 +152,13 @@ pub fn new_database(ui: &MainWindow) {
     let result = (|| -> Result<(), String> {
         if paths_equal(&target, &db_path()) {
             reset_in_place(&target)?;
-        } else {
-            if exists {
-                let _ = std::fs::remove_file(&target);
-            }
+        } else if exists {
+            let _ = std::fs::remove_file(&target);
             let _ = std::fs::remove_file(PathBuf::from(format!("{}-wal", target.display())));
             let _ = std::fs::remove_file(PathBuf::from(format!("{}-shm", target.display())));
-            let conn = Connection::open(&target).map_err(|e| format!("Не удалось создать файл базы: {e}"))?;
-            init_db(&conn).map_err(|e| format!("Не удалось создать структуру базы: {e}"))?;
-            drop(conn);
         }
+        // Файл создаётся и инициализируется уже настроенным соединением
+        // (WAL + synchronous=NORMAL) одной транзакцией внутри `switch_db`.
         open_path(ui, &target)
     })();
 
@@ -195,6 +192,7 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
 fn reset_in_place(path: &Path) -> Result<(), String> {
     crate::db::close_all();
     let conn = Connection::open(path).map_err(|e| format!("Не удалось открыть базу: {e}"))?;
+    crate::db::configure(&conn).map_err(|e| format!("Не удалось настроить базу: {e}"))?;
     conn.execute_batch("PRAGMA foreign_keys = OFF;").ok();
     let mut st = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")

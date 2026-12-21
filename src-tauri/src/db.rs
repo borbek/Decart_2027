@@ -119,7 +119,7 @@ fn open_raw() -> rusqlite::Result<Connection> {
 
 // ---------- configure ----------
 /// Настройки соединения: PRAGMA, не зависящие от конкретного файла базы.
-fn configure(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
          PRAGMA journal_mode = WAL;
@@ -200,17 +200,26 @@ pub fn exec_stmt<P: Params>(st: &mut rusqlite::Statement<'_>, params: P) -> rusq
 // ---------- init_db ----------
 /// Создаёт все таблицы при первом запуске и догоняет схему миграциями:
 /// недостающие колонки добавляются через ALTER TABLE по списку.
-pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
+pub fn init_db(conn_outer: &Connection) -> rusqlite::Result<()> {
+    // PRAGMA foreign_keys нельзя менять внутри транзакции — ставим до неё.
+    conn_outer.execute_batch("PRAGMA foreign_keys = ON;")?;
+    // Вся схема, миграции и начальное наполнение — одной транзакцией: на новом
+    // файле SQLite не делает десятки отдельных коммитов (это заметно тормозило
+    // создание пустой базы, особенно при активном антивирусе).
+    let tx = conn_outer.unchecked_transaction()?;
+    let conn: &Connection = &tx;
     conn.execute_batch(
         "
-        PRAGMA foreign_keys = ON;
-
         CREATE TABLE IF NOT EXISTS currencies (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             name        TEXT NOT NULL,
             iso         INTEGER NOT NULL DEFAULT 0,
             digits      INTEGER NOT NULL DEFAULT 0,
-            is_national INTEGER NOT NULL DEFAULT 0
+            is_national INTEGER NOT NULL DEFAULT 0,
+            disabled    INTEGER NOT NULL DEFAULT 0,
+            denominate  INTEGER NOT NULL DEFAULT 0,
+            symbol      TEXT NOT NULL DEFAULT '',
+            notes       TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS rates (
@@ -218,6 +227,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             date        TEXT NOT NULL,
             currency_id INTEGER NOT NULL DEFAULT 0,
             amount      REAL NOT NULL DEFAULT 1,
+            nominal     INTEGER NOT NULL DEFAULT 1,
             FOREIGN KEY (currency_id) REFERENCES currencies(id) ON DELETE CASCADE
         );
 
@@ -228,6 +238,22 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             open_date   TEXT NOT NULL DEFAULT '',
             open_sum    REAL NOT NULL DEFAULT 0,
             parent_id   INTEGER NOT NULL DEFAULT 0,
+            number      TEXT NOT NULL DEFAULT '',
+            bik         TEXT NOT NULL DEFAULT '',
+            korr        TEXT NOT NULL DEFAULT '',
+            bank        TEXT NOT NULL DEFAULT '',
+            is_card     INTEGER NOT NULL DEFAULT 0,
+            belongs_to  TEXT NOT NULL DEFAULT '',
+            notes       TEXT NOT NULL DEFAULT '',
+            accrue_interest INTEGER NOT NULL DEFAULT 0,
+            interest_rate REAL NOT NULL DEFAULT 0,
+            rate_period INTEGER NOT NULL DEFAULT 0,
+            accrue_period INTEGER NOT NULL DEFAULT 0,
+            accrue_num  TEXT NOT NULL DEFAULT '1',
+            accrue_from TEXT NOT NULL DEFAULT '',
+            accrue_to   TEXT NOT NULL DEFAULT '',
+            accrue_last TEXT NOT NULL DEFAULT '',
+            group_id    INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (currency_id) REFERENCES currencies(id)
         );
 
@@ -235,22 +261,44 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             id        INTEGER PRIMARY KEY AUTOINCREMENT,
             name      TEXT NOT NULL,
             parent_id INTEGER NOT NULL DEFAULT 0,
-            direction INTEGER NOT NULL DEFAULT 0
+            direction INTEGER NOT NULL DEFAULT 0,
+            is_sub    INTEGER NOT NULL DEFAULT 0,
+            notes     TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS destinations (
-            id   INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE
+            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            name      TEXT NOT NULL UNIQUE,
+            parent_id INTEGER NOT NULL DEFAULT 0,
+            is_sub    INTEGER NOT NULL DEFAULT 0,
+            notes     TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS addresses (
-            id   INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE
+            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            name      TEXT NOT NULL UNIQUE,
+            parent_id INTEGER NOT NULL DEFAULT 0,
+            is_sub    INTEGER NOT NULL DEFAULT 0,
+            notes     TEXT NOT NULL DEFAULT '',
+            full_name TEXT NOT NULL DEFAULT '',
+            number    TEXT NOT NULL DEFAULT '',
+            inn       TEXT NOT NULL DEFAULT '',
+            korr      TEXT NOT NULL DEFAULT '',
+            bik       TEXT NOT NULL DEFAULT '',
+            bank      TEXT NOT NULL DEFAULT '',
+            okonh     TEXT NOT NULL DEFAULT '',
+            okpo      TEXT NOT NULL DEFAULT '',
+            legal_address TEXT NOT NULL DEFAULT '',
+            phone     TEXT NOT NULL DEFAULT '',
+            fax       TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS flags (
-            id   INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE
+            id    INTEGER PRIMARY KEY AUTOINCREMENT,
+            name  TEXT NOT NULL UNIQUE,
+            icon  INTEGER NOT NULL DEFAULT 0,
+            color INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS operations (
@@ -274,6 +322,11 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             group_id    INTEGER NOT NULL DEFAULT 0,
             seq_flag_id INTEGER NOT NULL DEFAULT 0,
             seq_end     INTEGER NOT NULL DEFAULT 0,
+            series_id   INTEGER NOT NULL DEFAULT 0,
+            to_account_id INTEGER NOT NULL DEFAULT 0,
+            pair_id     INTEGER NOT NULL DEFAULT 0,
+            debt_id     INTEGER NOT NULL DEFAULT 0,
+            debt_role   INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
             FOREIGN KEY (category_id) REFERENCES categories(id),
             FOREIGN KEY (currency_id) REFERENCES currencies(id)
@@ -288,9 +341,15 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         );
 
         CREATE TABLE IF NOT EXISTS bookmarks (
-            id      INTEGER PRIMARY KEY AUTOINCREMENT,
-            name    TEXT NOT NULL,
-            visible INTEGER NOT NULL DEFAULT 1
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            name         TEXT NOT NULL,
+            visible      INTEGER NOT NULL DEFAULT 1,
+            sort_mode    INTEGER NOT NULL DEFAULT 0,
+            apply_filter INTEGER NOT NULL DEFAULT 0,
+            cols         TEXT NOT NULL DEFAULT '11111110111110',
+            filter       TEXT NOT NULL DEFAULT '',
+            btype        INTEGER NOT NULL DEFAULT 0,
+            group_id     INTEGER NOT NULL DEFAULT 0
         );
 
         -- группы закладок: только организация, к счетам отношения не имеют
@@ -606,7 +665,6 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_ops_group ON operations(group_id);
         CREATE INDEX IF NOT EXISTS idx_rates_cur_date ON rates(currency_id, date);
         CREATE INDEX IF NOT EXISTS idx_accounts_belongs ON accounts(belongs_to);
-        PRAGMA optimize;
         ",
     )?;
 
@@ -622,6 +680,8 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     // категория помешала бы seed'у наполнить пустую таблицу.
     seed(conn)?;
     migrate_categories(conn);
+    tx.commit()?;
+    let _ = conn_outer.execute_batch("PRAGMA optimize;");
     Ok(())
 }
 

@@ -696,11 +696,18 @@
 	flex-direction: column;
 }
 
+.app-menu-drop {
+	max-height: calc(100vh - 36px);
+	overflow-y: auto;
+}
+
 .app-submenu-drop {
 	display: none;
 	top: -4px;
 	left: 100%;
 	min-width: 230px;
+	max-height: calc(100vh - 12px);
+	overflow-y: auto;
 }
 
 .menu-entry {

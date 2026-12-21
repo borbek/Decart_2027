@@ -147,8 +147,10 @@ pub fn default_menus(ui: &MainWindow) -> Vec<MenuAction> {
     all.extend(m.internet);
     all.extend(m.help);
     ui.set_menu_all(ListModel::from(all.clone()));
-    ui.set_menu_height(items_height(&all));
-    ui.set_menu_actions(ListModel::from(all.clone()));
+    // Открытого меню при старте нет: отфильтрованный список придёт при открытии.
+    // Не выкладываем сюда все пункты — иначе первый кадр меню/подменю огромный.
+    ui.set_menu_height(0.0);
+    ui.set_menu_actions(ListModel::empty());
     all
 }
 

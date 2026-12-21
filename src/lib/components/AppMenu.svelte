@@ -45,6 +45,13 @@
 		return (appState.menuAll ?? []).filter((x) => x.menu === a.submenu && x.visible);
 	}
 
+	// Пункты открытого меню берём сразу из общего списка, не дожидаясь
+	// ответа бэкенда с отфильтрованным menuActions: иначе при первом открытии
+	// на кадр показывался весь список всех меню (высокий попап до низа окна).
+	function menuItems(menu: string): MenuAction[] {
+		return (appState.menuAll ?? []).filter((x) => x.menu === menu && x.visible);
+	}
+
 	function pick(a: MenuAction) {
 		if (a.separator || !a.enabled) return;
 		if (a.submenu) return;
@@ -96,7 +103,7 @@
 			</button>
 			{#if openId === m.id}
 				<div class="app-menu-drop" role="menu">
-					{#each appState.menuActions ?? [] as a, i (`${a.id}#${i}`)}
+					{#each menuItems(m.id) as a, i (`${a.id}#${i}`)}
 						{#if a.separator}
 							<div class="menu-sep"></div>
 						{:else}
