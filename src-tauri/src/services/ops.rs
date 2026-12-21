@@ -40,6 +40,7 @@ pub struct UiOpRow {
     pub group_id: i64,
     pub child_count: i32,
     pub flags: Vec<OpFlagRef>,
+    pub is_auto: bool,
 }
 
 // ---------- Amounts ----------
@@ -175,6 +176,17 @@ fn base_rows(
         } else {
             (String::new(), String::new())
         };
+        let is_auto = o.category.starts_with("Начисление %")
+            || matches!(o.category.as_str(), "Возврат долга" | "Возврат ссуды" | "Приход со счета")
+            || o.to_account_id > 0
+            || o.pair_id > 0;
+        let address = if (o.category == "Перевод со счета" || o.category == "Приход со счета")
+            && !o.to_account_name.is_empty()
+        {
+            o.to_account_name.clone()
+        } else {
+            o.address.clone()
+        };
         rows.push(UiOpRow {
             id: o.id,
             date: o.date,
@@ -192,7 +204,7 @@ fn base_rows(
             is_selected: false,
             category: o.category,
             destination: o.destination,
-            address: o.address,
+            address,
             account: o.account,
             currency: amounts.name(o.currency_id),
             // «Рубли» — рублёвый эквивалент самой суммы; направление показывают
@@ -202,6 +214,7 @@ fn base_rows(
             group_id: o.group_id,
             child_count: 0,
             flags: Vec::new(),
+            is_auto,
         });
     }
     (rows, rub_raw, metas)
@@ -312,6 +325,7 @@ fn expand_groups(
                 group_id: g,
                 child_count: members.len() as i32,
                 flags: Vec::new(),
+                is_auto: false,
             }
         };
         out.push(head);

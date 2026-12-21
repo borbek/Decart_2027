@@ -96,6 +96,8 @@ pub struct OperationRow {
     pub group_id: i32,
     /// Поле `child-count` из описания интерфейса.
     pub child_count: i32,
+    /// Автоматически созданная операция (перевод-пара, начисление %, возврат).
+    pub is_auto: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]

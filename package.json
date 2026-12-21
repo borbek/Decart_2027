@@ -1,7 +1,7 @@
 {
   "name": "decart-2027-sv",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.4.0",
   "type": "module",
   "description": "Decart 2027 — интерфейс на Svelte 5 + shadcn-svelte + TanStack для Rust + Tauri 2",
   "license": "GPL-3.0-or-later",

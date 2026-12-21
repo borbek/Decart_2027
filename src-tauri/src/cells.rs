@@ -29,6 +29,16 @@ pub fn cell_commit(ui: &MainWindow, row: i32, col: i32, val: String) {
     let id = op.id as i64;
     let conn = open_db().unwrap();
     let v = val.trim().to_string();
+    let category: String = conn
+        .query_row(
+            "SELECT c.name FROM operations o LEFT JOIN categories c ON c.id = o.category_id WHERE o.id = ?1",
+            params![id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
     // Новое отображаемое значение колонки, если правку можно применить на месте.
     let shown: Option<String> = match col {
         0 => { // дата
@@ -42,27 +52,43 @@ pub fn cell_commit(ui: &MainWindow, row: i32, col: i32, val: String) {
             None
         }
         1 => { // категория
-            commit_ref(ui, &conn, "categories", "category_id", "Категория", &v, id)
+            commit_category(ui, &conn, &v, id)
         }
         2 => { // содержание
             let _ = conn.execute_logged("UPDATE operations SET contents = ?1 WHERE id = ?2", params![v, id]);
             Some(String::from(v.clone()))
         }
         3 => { // адресат
-            commit_ref(ui, &conn, "addresses", "address_id", "Адресат", &v, id)
+            commit_address(ui, &conn, &v, id, &category)
         }
         4 => { // назначение
             commit_ref(ui, &conn, "destinations", "destination_id", "Назначение", &v, id)
         }
         5 => { // расход
-            let s = parse_f64(&v);
-            let _ = conn.execute_logged("UPDATE operations SET sum = ?1, is_income = 0 WHERE id = ?2", params![s, id]);
-            None
+            if !category_allows_expense(&category) {
+                info_dialog(ui, "Сумма", "Для этой категории редактируется только «Приход».");
+                None
+            } else if v.is_empty() {
+                // Пустой ввод не должен обнулять сумму/переключать знак (иначе «затирается» вторая сторона).
+                None
+            } else {
+                let s = parse_f64(&v);
+                let _ = conn.execute_logged("UPDATE operations SET sum = ?1, is_income = 0 WHERE id = ?2", params![s, id]);
+                None
+            }
         }
         6 => { // приход
-            let s = parse_f64(&v);
-            let _ = conn.execute_logged("UPDATE operations SET sum = ?1, is_income = 1 WHERE id = ?2", params![s, id]);
-            None
+            if !category_allows_income(&category) {
+                info_dialog(ui, "Сумма", "Для этой категории редактируется только «Расход».");
+                None
+            } else if v.is_empty() {
+                // Пустой ввод не должен обнулять сумму/переключать знак (иначе «затирается» вторая сторона).
+                None
+            } else {
+                let s = parse_f64(&v);
+                let _ = conn.execute_logged("UPDATE operations SET sum = ?1, is_income = 1 WHERE id = ?2", params![s, id]);
+                None
+            }
         }
         9 => { // примечание
             let _ = conn.execute_logged("UPDATE operations SET notes = ?1 WHERE id = ?2", params![v, id]);
@@ -108,6 +134,162 @@ fn column_filtered(ui: &MainWindow, col: i32) -> bool {
         4 => d.destination_id != 0,
         _ => false,
     }
+}
+
+fn category_allows_expense(cat: &str) -> bool {
+    !matches!(cat, "Долг" | "Приход" | "Возврат ссуды")
+}
+fn category_allows_income(cat: &str) -> bool {
+    !matches!(cat, "Перевод со счета" | "Ссуда" | "Расход" | "Возврат долга")
+}
+
+fn commit_category(ui: &MainWindow, conn: &Connection, name: &str, op_id: i64) -> Option<String> {
+    if name.is_empty() {
+        let _ = conn.execute_logged("UPDATE operations SET category_id = 0 WHERE id = ?1", params![op_id]);
+        return Some(String::default());
+    }
+    // Запрещаем ручной выбор автокатегорий.
+    if name.starts_with("Начисление %") || matches!(name, "Возврат долга" | "Возврат ссуды" | "Приход со счета") {
+        info_dialog(ui, "Категория", "Эта категория назначается автоматически.");
+        return None;
+    }
+    match find_id_by_name(conn, "categories", name) {
+        Some(ref_id) => {
+            // Для существующего перевода меняем категорию на обеих сторонах пары.
+            let (pair_id, to_account_id): (i64, i64) = conn
+                .query_row("SELECT pair_id, to_account_id FROM operations WHERE id = ?1", params![op_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap_or((0, 0));
+            if to_account_id > 0 && pair_id > 0 {
+                if name == "Перевод со счета" {
+                    let dst_cat: i64 = conn
+                        .query_row("SELECT id FROM categories WHERE name = 'Приход со счета' LIMIT 1", [], |r| r.get(0))
+                        .unwrap_or(ref_id);
+                    let _ = conn.execute_logged("UPDATE operations SET category_id = ?1 WHERE id = ?2", params![ref_id, op_id]);
+                    let _ = conn.execute_logged("UPDATE operations SET category_id = ?1 WHERE id = ?2", params![dst_cat, pair_id]);
+                } else {
+                    let _ = conn.execute_logged("UPDATE operations SET category_id = ?1 WHERE id IN (?2, ?3)", params![ref_id, op_id, pair_id]);
+                }
+            } else {
+                let _ = conn.execute_logged("UPDATE operations SET category_id = ?1 WHERE id = ?2", params![ref_id, op_id]);
+            }
+            // Выбор «Перевод со счета» создаёт парную приходную операцию.
+            // Если адресат уже заполнен счётом, берём именно его.
+            if name == "Перевод со счета" && pair_id == 0 {
+                let mut to = to_account_id;
+                if to == 0 {
+                    to = account_from_address(conn, op_id);
+                }
+                if let Err(msg) = ensure_transfer_pair_for_op(conn, op_id, to) {
+                    info_dialog(ui, "Перевод", &msg);
+                    return None;
+                }
+                return None; // таблицу нужно обновить целиком
+            }
+            Some(String::from(name))
+        }
+        None => {
+            info_dialog(ui, "Категория", &format!("Значение «{}» отсутствует в справочнике. Запись не изменена.", name));
+            None
+        }
+    }
+}
+
+/// Счёт из текущего адресата операции, если он есть в справочнике счетов.
+fn account_from_address(conn: &Connection, op_id: i64) -> i64 {
+    let name: String = conn
+        .query_row(
+            "SELECT ad.name FROM operations o LEFT JOIN addresses ad ON ad.id = o.address_id WHERE o.id = ?1",
+            params![op_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if name.is_empty() { 0 } else { find_id_by_name(conn, "accounts", &name).unwrap_or(0) }
+}
+
+/// Добавляет парную приходную операцию перевода. `to_hint` — выбранный счёт-адресат.
+fn ensure_transfer_pair_for_op(conn: &Connection, op_id: i64, to_hint: i64) -> Result<(), String> {
+    let row: (i64, String, i64, i64, i64, String, String, f64, i64) = conn
+        .query_row(
+            "SELECT id, date, account_id, currency_id, category_id, contents, notes, sum, is_income FROM operations WHERE id = ?1",
+            params![op_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, i64>(8)?)),
+        )
+        .map_err(|_| "Операция не найдена.".to_string())?;
+    let (id, date, account_id, currency_id, category_id, contents, notes, sum, _is_income) = row;
+    let existing_to: i64 = conn
+        .query_row("SELECT to_account_id FROM operations WHERE id = ?1", params![id], |r| r.get(0))
+        .unwrap_or(0);
+    let to = if to_hint > 0 {
+        to_hint
+    } else if existing_to > 0 {
+        existing_to
+    } else {
+        conn.query_row("SELECT id FROM accounts WHERE id <> ?1 ORDER BY id LIMIT 1", params![account_id], |r| r.get(0))
+            .map_err(|_| "Нет второго счёта для перевода. Создайте ещё один счёт.".to_string())?
+    };
+    if to == account_id {
+        return Err("Счёт-источник и счёт-получатель не должны совпадать.".into());
+    }
+    // Исходная операция становится расходом (отправитель).
+    let _ = conn.execute_logged("UPDATE operations SET is_income = 0, to_account_id = ?1, pair_id = 0 WHERE id = ?2", params![to, id]);
+    // Парная операция — приход на счёт-получатель с категорией «Приход со счета».
+    let dst_cat: i64 = conn
+        .query_row(
+            "SELECT id FROM categories WHERE name = 'Приход со счета' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(category_id);
+    let _ = conn.execute_logged(
+        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, to_account_id, pair_id, op_type)          VALUES (?1,?2,?3,0,0,?4,?5,?6,?7,1,1,'',0,0,?8,?9,0)",
+        params![date, to, dst_cat, contents, notes, sum, currency_id, account_id, id],
+    );
+    let dst_id = conn.last_insert_rowid();
+    let _ = conn.execute_logged("UPDATE operations SET pair_id = ?1 WHERE id = ?2", params![dst_id, id]);
+    Ok(())
+}
+
+fn commit_address(ui: &MainWindow, conn: &Connection, name: &str, op_id: i64, category: &str) -> Option<String> {
+    if name.is_empty() {
+        if category == "Перевод со счета" {
+            info_dialog(ui, "Адресат", "Для перевода выберите счёт-адресат.");
+            return None;
+        }
+        let _ = conn.execute_logged("UPDATE operations SET address_id = 0 WHERE id = ?1", params![op_id]);
+        return Some(String::default());
+    }
+    if category == "Перевод со счета" {
+        // Адресат перевода — счёт. Обновляем получателя и парную операцию.
+        let to_id = match find_id_by_name(conn, "accounts", name) {
+            Some(id) => id,
+            None => {
+                info_dialog(ui, "Адресат", &format!("Счёт «{}» не найден. Для перевода выберите счёт.", name));
+                return None;
+            }
+        };
+        let (account_id, pair_id): (i64, i64) = conn
+            .query_row("SELECT account_id, pair_id FROM operations WHERE id = ?1", params![op_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap_or((0, 0));
+        if to_id == account_id {
+            info_dialog(ui, "Перевод", "Счёт-источник и счёт-получатель не должны совпадать.");
+            return None;
+        }
+        let _ = conn.execute_logged("UPDATE operations SET to_account_id = ?1 WHERE id = ?2", params![to_id, op_id]);
+        if pair_id == 0 {
+            // Адресат выбран раньше категории — создаём пару с этим счётом.
+            if let Err(msg) = ensure_transfer_pair_for_op(conn, op_id, to_id) {
+                info_dialog(ui, "Перевод", &msg);
+                return None;
+            }
+            return None; // появилась новая строка — обновляем таблицу целиком
+        }
+        let _ = conn.execute_logged("UPDATE operations SET account_id = ?1, to_account_id = ?2 WHERE id = ?3", params![to_id, account_id, pair_id]);
+        // Не пишем address_id для перевода; отображаемое имя вернём как есть.
+        return Some(String::from(name));
+    }
+    commit_ref(ui, conn, "addresses", "address_id", "Адресат", name, op_id)
 }
 
 // ---------- commit_ref ----------

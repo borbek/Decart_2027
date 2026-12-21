@@ -184,6 +184,7 @@ pub fn load_ops(ui: &MainWindow, conn: &Connection) {
             group_id: r.group_id as i32,
             child_count: r.child_count,
             flags: String::default(),
+            is_auto: r.is_auto,
             flags_list: if r.flags.is_empty() {
                 no_flags.clone()
             } else {
@@ -640,21 +641,31 @@ pub fn create_transfer_pair(
             let _ = tx.execute_logged("DELETE FROM operations WHERE id = ?1", params![pair]);
         }
     }
-    let cat = if category_id > 0 { category_id } else { blank_category_id(&tx) };
+    let src_cat = if category_id > 0 { category_id } else { blank_category_id(&tx) };
+    // Для перевода со счета приходная сторона получает категорию "Приход со счета".
+    let src_cat_name: String = tx
+        .query_row("SELECT name FROM categories WHERE id = ?1", params![src_cat], |r| r.get(0))
+        .unwrap_or_default();
+    let dst_cat = if src_cat_name == "Перевод со счета" {
+        tx.query_row("SELECT id FROM categories WHERE name = 'Приход со счета' LIMIT 1", [], |r| r.get(0))
+            .unwrap_or(src_cat)
+    } else {
+        src_cat
+    };
     let text = if contents.trim().is_empty() { "Перевод" } else { contents };
 
     let _ = tx.execute_logged(
         "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, \
             is_income, is_confirmed, periodicity, interval, group_id, to_account_id, op_type) \
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,1,'',0,0,?10,0)",
-        params![date, from, cat, destination_id, address_id, text, notes, sum, cur_from, to],
+        params![date, from, src_cat, destination_id, address_id, text, notes, sum, cur_from, to],
     );
     let src_id = tx.last_insert_rowid();
     let _ = tx.execute_logged(
         "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, \
             is_income, is_confirmed, periodicity, interval, group_id, to_account_id, pair_id, op_type) \
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,1,'',0,0,?10,?11,0)",
-        params![date, to, cat, destination_id, address_id, text, notes, target_sum, cur_to, from, src_id],
+        params![date, to, dst_cat, destination_id, address_id, text, notes, target_sum, cur_to, from, src_id],
     );
     let dst_id = tx.last_insert_rowid();
     let _ = tx.execute_logged("UPDATE operations SET pair_id = ?1 WHERE id = ?2", params![dst_id, src_id]);
@@ -1479,6 +1490,31 @@ mod tests {
             .unwrap();
         assert_eq!(nominal, 1);
         assert!((amount - 100.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn account_transfer_marks_pair_with_income_category() {
+        let (conn, a, b) = transfer_db();
+        let cat: i64 = conn
+            .query_row("SELECT id FROM categories WHERE name = 'Перевод со счета'", [], |r| r.get(0))
+            .unwrap();
+        let (src, dst) = create_transfer_pair(
+            &conn, "01.03.2026", a, b, 100.0, 1.0, cat, 0, 0, "", "", &[], 0,
+        )
+        .unwrap();
+        let name_for = |id: i64| -> String {
+            conn.query_row(
+                "SELECT c.name FROM operations o JOIN categories c ON c.id = o.category_id WHERE o.id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(name_for(src), "Перевод со счета");
+        assert_eq!(name_for(dst), "Приход со счета");
+        let to_src: i64 = conn.query_row("SELECT to_account_id FROM operations WHERE id = ?1", params![src], |r| r.get(0)).unwrap();
+        let to_dst: i64 = conn.query_row("SELECT to_account_id FROM operations WHERE id = ?1", params![dst], |r| r.get(0)).unwrap();
+        assert_eq!((to_src, to_dst), (b, a));
     }
 
     #[test]

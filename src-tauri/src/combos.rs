@@ -22,8 +22,14 @@ pub fn load_combos(ui: &MainWindow, conn: &Connection) {
         .unwrap_or_default();
     ui.set_accounts(ListModel::from(accounts));
 
+    // Автокатегории (начисление % / возвраты) не показываем в ручном выборе.
     let categories: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM categories ORDER BY direction, name")
+        .prepare(
+            "SELECT id, name FROM categories \
+             WHERE name NOT LIKE 'Начисление %' \
+               AND name NOT IN ('Возврат долга', 'Возврат ссуды', 'Приход со счета') \
+             ORDER BY direction, name",
+        )
         .unwrap()
         .query_map([], |r| {
             Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })

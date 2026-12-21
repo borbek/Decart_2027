@@ -48,6 +48,7 @@ export interface OperationRow {
   detailRole: number;
   groupId: number;
   childCount: number;
+  isAuto: boolean;
 }
 
 export interface MenuAction {

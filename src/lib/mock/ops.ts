@@ -197,6 +197,7 @@ export function saveOp(): Patches {
 			detailRole: 0,
 			groupId: 0,
 			childCount: 0,
+			isAuto: false,
 		};
 		s.ops.push(row);
 		mock.opValue.set(row.id, signed);

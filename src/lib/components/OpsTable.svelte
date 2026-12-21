@@ -254,29 +254,67 @@
 		return appState.opEditRow === idx && appState.opEditCol === col;
 	}
 
+	function cellAnchor(e: MouseEvent): HTMLElement | null {
+		const t = e.target as HTMLElement | null;
+		return t?.closest('.td') as HTMLElement | null;
+	}
+
+	/** Координаты попапа по левому краю ячейки (якорь — ячейка). */
+	function popPosForCell(cell: HTMLElement | null, w: number, h: number, fallback: MouseEvent) {
+		if (cell) {
+			const r = cell.getBoundingClientRect();
+			return {
+				x: Math.max(4, Math.min(r.left, window.innerWidth - w - 12)),
+				y: Math.max(4, Math.min(r.bottom + 2, window.innerHeight - h - 12)),
+			};
+		}
+		return {
+			x: Math.max(4, Math.min(fallback.clientX, window.innerWidth - w - 12)),
+			y: Math.max(4, Math.min(fallback.clientY + 2, window.innerHeight - h - 12)),
+		};
+	}
+
+	function closeAllPops() {
+		flagPop = null;
+		calcPop = null;
+		datePop = null;
+		comboPop = null;
+		headCtx = null;
+		rowCtx = null;
+	}
+	function openDatePop(e: MouseEvent, idx: number, value: string) {
+		closeAllPops();
+		const p = popPosForCell(cellAnchor(e), 296, 372, e);
+		datePop = { row: idx, value, ...p };
+	}
+
+	function categoryAllowsExpense(cat: string): boolean {
+		return !['Долг', 'Приход', 'Возврат ссуды'].includes(cat);
+	}
+	function categoryAllowsIncome(cat: string): boolean {
+		return !['Перевод со счета', 'Ссуда', 'Расход', 'Возврат долга'].includes(cat);
+	}
+	function canEditAmount(r: OperationRow, def: ColDef): boolean {
+		if (def.key === 'expense') return categoryAllowsExpense(r.category);
+		if (def.key === 'income') return categoryAllowsIncome(r.category);
+		return true;
+	}
+
 	function cellClick(e: MouseEvent, idx: number, def: ColDef) {
 		e.stopPropagation();
+		// Клик по другой ячейке — это щелчок вне попапа: закрываем открытые попапы.
+		closeAllPops();
 		const r = rows[idx];
 		if (!r) return;
-		// Одиночный клик — выделение строки; правка включается двойным кликом.
+		// Метки открываются попапом.
 		if (def.key === 'flags') {
 			openFlags(e, idx);
 			return;
 		}
 		void send('on_row_selected', { idx });
-	}
-
-	/** Координаты попапа у ячейки с поправкой на край окна. */
-	function popPos(e: MouseEvent, w: number, h: number) {
-		return {
-			x: Math.max(4, Math.min(e.clientX, window.innerWidth - w - 12)),
-			y: Math.max(4, Math.min(e.clientY + 2, window.innerHeight - h - 12)),
-		};
-	}
-
-	function openDatePop(e: MouseEvent, idx: number, value: string) {
-		const p = popPos(e, 296, 372);
-		datePop = { row: idx, value, ...p };
+		// Один клик — сразу вход в редактирование (кроме не-редактируемых колонок).
+		if (editing(idx, def.col)) return;
+		startEdit(e, idx, def);
 	}
 
 	function commitDate(v: string) {
@@ -286,14 +324,19 @@
 		if (v && v !== appState.ops?.[row]?.date) void send('on_cell_committed', { row, col: 0, val: v });
 	}
 
-	function openComboPop(e: MouseEvent, idx: number, def: ColDef, value: string) {
-		const items: ComboItem[] =
+	function openComboPop(e: MouseEvent, idx: number, def: ColDef, value: string, category?: string) {
+		closeAllPops();
+		let items: ComboItem[] =
 			def.key === 'category'
 				? appState.categories ?? []
 				: def.key === 'address'
 					? appState.addresses ?? []
 					: appState.destinations ?? [];
-		const p = popPos(e, 248, 300);
+		// Для "Перевод со счета" адресат выбирается только из счетов.
+		if (def.key === 'address' && (category ?? rows[idx]?.category) === 'Перевод со счета') {
+			items = (appState.accounts ?? []).map((a) => ({ id: a.id, text: a.text }));
+		}
+		const p = popPosForCell(cellAnchor(e), 248, 300, e);
 		comboPop = { row: idx, col: def.col, value, items, allowEmpty: def.key !== 'category', ...p };
 	}
 
@@ -304,35 +347,42 @@
 		void send('on_cell_committed', { row, col, val: v });
 	}
 
-	function cellDblClick(e: MouseEvent, idx: number, def: ColDef) {
-		e.stopPropagation();
+	function startEdit(e: MouseEvent, idx: number, def: ColDef) {
 		const r = rows[idx];
 		if (!r) return;
 		const head = r.detailRole === 1;
 		const isDebt = head && (r.category === 'Долг' || r.category === 'Ссуда');
-		// У обычных строк-заголовков дата не редактируется, метки — только одиночным кликом.
+		// У обычных строк-заголовков дата не редактируется, метки — только кликом по меткам.
 		if (def.key === 'date' && head && !isDebt) return;
 		if (def.key === 'flags') return;
 		if (def.key === 'account' || def.key === 'currency' || def.key === 'rub' || def.key === 'balance' || def.key === 'remainPct') return;
 		if (!isEditable(r)) return;
+		if ((def.key === 'expense' || def.key === 'income') && !canEditAmount(r, def)) return;
 		ignoreBlur = false;
-		void send('on_row_selected', { idx });
-		if (def.key === 'date') {
-			openDatePop(e, idx, r.date);
-		} else if (def.key === 'category' || def.key === 'address' || def.key === 'destination') {
-			openComboPop(e, idx, def, def.key === 'category' ? r.category : def.key === 'address' ? r.address : r.destination);
-		} else {
+		// Дата/справочники редактируются через inline input + кнопку попапа (п.2).
+		if (def.key === 'date' || def.key === 'category' || def.key === 'address' || def.key === 'destination') {
 			void send('on_cell_clicked', { row: idx, col: def.col });
+			return;
 		}
+		void send('on_cell_clicked', { row: idx, col: def.col });
+	}
+
+	function cellDblClick(e: MouseEvent, idx: number, def: ColDef) {
+		e.stopPropagation();
+		// Один клик уже запускает редактирование; dblclick оставляем как совместимый no-op.
+		if (!editing(idx, def.col)) startEdit(e, idx, def);
 	}
 
 	function openFlags(e: MouseEvent, idx: number) {
+		closeAllPops();
 		flagPop = { idx, x: Math.min(e.clientX, window.innerWidth - 280), y: e.clientY };
 		void send('on_cell_clicked', { row: idx, col: 8 });
 	}
 
 	function openCalc(e: MouseEvent, idx: number, col: number) {
-		calcPop = { row: idx, col, x: Math.min(e.clientX, window.innerWidth - 250), y: e.clientY };
+		closeAllPops();
+		const p = popPosForCell(cellAnchor(e), 250, 360, e);
+		calcPop = { row: idx, col, ...p };
 		void send('on_tcalc_open', { row: idx, col });
 	}
 
@@ -405,24 +455,34 @@
 
 	function closePops(e: MouseEvent) {
 		const t = e.target as HTMLElement | null;
-		if (!t) {
-			headCtx = null;
-			rowCtx = null;
-			return;
-		}
-		if (!t.closest('.ctx-menu')) {
+		// Любой клик вне попапа закрывает попапы. Клик по триггеру/ячейке может открыть новый попап после этого.
+		if (!t?.closest('.ctx-menu')) {
 			headCtx = null;
 			rowCtx = null;
 		}
-		if (t.closest('.flags-popup, .calc-popup, .date-popup, .combo-popup, .td')) return;
+		if (t?.closest('.flags-popup, .calc-popup, .date-popup, .combo-popup')) return;
 		flagPop = null;
 		calcPop = null;
 		datePop = null;
 		comboPop = null;
 	}
+
+	function onWindowKeyDown(e: KeyboardEvent) {
+		if (e.key !== 'Escape') return;
+		headCtx = null;
+		rowCtx = null;
+		flagPop = null;
+		calcPop = null;
+		datePop = null;
+		comboPop = null;
+		if (appState.opEditRow >= 0) {
+			patchOne('opEditRow', -1);
+			patchOne('opEditCol', -1);
+		}
+	}
 </script>
 
-<svelte:window onclick={closePops} />
+<svelte:window onclick={closePops} onkeydown={onWindowKeyDown} />
 
 <div class="ops-table" role="grid" aria-label="Таблица операций">
 	<div class="table-head-wrap" role="rowgroup" bind:this={headWrapEl}>
@@ -467,7 +527,7 @@
 				{@const r = rows[vi.index]}
 				{#if r}
 					<div
-						class="tr {headClass(r)}"
+						class="tr {headClass(r)} {r.isAuto ? 'row-auto' : ''}"
 						style="top:{vi.start}px; height:27px; min-width:{totalWidth}px"
 						role="row"
 						tabindex="-1"
@@ -515,9 +575,21 @@
 								}}
 							>
 								{#if def.key === 'date'}
-									<span>{r.detailRole === 2 ? '' : r.date}</span>
+									{#if edit}
+										<span class="cell-edit">
+											<input class="cell-input" use:focusOnMount value={r.date} onblur={(e) => commit(vi.index, 0, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 0, e.currentTarget.value); }} />
+											<button class="calc-trigger" title="Календарь" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openDatePop(e, vi.index, r.date); }}>▾</button>
+										</span>
+									{:else}
+										<span>{r.detailRole === 2 ? '' : r.date}</span>
+									{/if}
 								{:else if def.key === 'category'}
-									{#if canAddDebtReturn(r)}
+									{#if edit}
+										<span class="cell-edit">
+											<input class="cell-input" use:focusOnMount value={r.category} onblur={(e) => commit(vi.index, 1, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 1, e.currentTarget.value); }} />
+											<button class="calc-trigger" title="Список" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openComboPop(e, vi.index, def, r.category); }}>▾</button>
+										</span>
+									{:else if canAddDebtReturn(r)}
 										<span class="cell-debt-head">
 											<span class="cell-head">{r.category}</span>
 											<button
@@ -538,9 +610,23 @@
 										<span class:muted={r.isUnconfirmed}>{r.contents}</span>
 									{/if}
 								{:else if def.key === 'address'}
-									<span>{r.address}</span>
+									{#if edit}
+										<span class="cell-edit">
+											<input class="cell-input" use:focusOnMount value={r.address} onblur={(e) => commit(vi.index, 3, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 3, e.currentTarget.value); }} />
+											<button class="calc-trigger" title="Список" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openComboPop(e, vi.index, def, r.address, r.category); }}>▾</button>
+										</span>
+									{:else}
+										<span>{r.address}</span>
+									{/if}
 								{:else if def.key === 'destination'}
-									<span>{r.destination}</span>
+									{#if edit}
+										<span class="cell-edit">
+											<input class="cell-input" use:focusOnMount value={r.destination} onblur={(e) => commit(vi.index, 4, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 4, e.currentTarget.value); }} />
+											<button class="calc-trigger" title="Список" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openComboPop(e, vi.index, def, r.destination); }}>▾</button>
+										</span>
+									{:else}
+										<span>{r.destination}</span>
+									{/if}
 								{:else if def.key === 'expense' || def.key === 'income'}
 									{@const col = def.key === 'expense' ? 5 : 6}
 									{@const value = def.key === 'expense' ? r.expense : r.income}

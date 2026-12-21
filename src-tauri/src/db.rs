@@ -618,8 +618,10 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         ",
     )?;
 
-    migrate_categories(conn);
+    // Сначала базовый набор категорий, затем служебные: иначе одна служебная
+    // категория помешала бы seed'у наполнить пустую таблицу.
     seed(conn)?;
+    migrate_categories(conn);
     Ok(())
 }
 
@@ -647,6 +649,16 @@ fn migrate_categories(conn: &Connection) {
         let _ = conn.execute_logged(
             "UPDATE categories SET name = ?1 WHERE name = ?2",
             params![new, old],
+        );
+    }
+    // Категория для автоматической приходной стороны перевода.
+    let has_in: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM categories WHERE name = 'Приход со счета')", [], |r| r.get(0))
+        .unwrap_or(false);
+    if !has_in {
+        let _ = conn.execute_logged(
+            "INSERT INTO categories (name, parent_id, direction) VALUES ('Приход со счета', 0, 0)",
+            [],
         );
     }
 }

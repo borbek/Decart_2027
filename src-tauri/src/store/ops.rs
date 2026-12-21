@@ -161,6 +161,9 @@ pub struct RawOp {
     pub debt_id: i64,
     /// Роль операции в долге: 0 — выдача, 1 — возврат, 2 — проценты.
     pub debt_role: i64,
+    pub to_account_id: i64,
+    pub to_account_name: String,
+    pub pair_id: i64,
 }
 
 // ---------- list_ops ----------
@@ -174,12 +177,14 @@ pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
     };
     let sql = format!(
         "SELECT o.id, o.date, o.contents, o.notes, o.sum, o.is_income, o.is_confirmed, o.currency_id, \
-                a.name, c.name, d.name, ad.name, o.group_id, o.debt_id, o.debt_role \
+                a.name, c.name, d.name, ad.name, o.group_id, o.debt_id, o.debt_role, \
+                o.to_account_id, a2.name, o.pair_id \
          FROM operations o \
          LEFT JOIN accounts a ON a.id = o.account_id \
          LEFT JOIN categories c ON c.id = o.category_id \
          LEFT JOIN destinations d ON d.id = o.destination_id \
          LEFT JOIN addresses ad ON ad.id = o.address_id \
+         LEFT JOIN accounts a2 ON a2.id = o.to_account_id \
          {} ORDER BY {} DESC, o.id DESC",
         where_sql,
         date_key_sql("o.date")
@@ -203,6 +208,9 @@ pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
             group_id: r.get::<_, i64>(12).unwrap_or(0),
             debt_id: r.get::<_, i64>(13).unwrap_or(0),
             debt_role: r.get::<_, i64>(14).unwrap_or(0),
+            to_account_id: r.get::<_, i64>(15).unwrap_or(0),
+            to_account_name: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
+            pair_id: r.get::<_, i64>(17).unwrap_or(0),
         })
     })?;
     rows.collect()
