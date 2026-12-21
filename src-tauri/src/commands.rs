@@ -262,6 +262,7 @@ pub mod cmd_settings {
         ui_cmd!(on_general_settings_accept() |ui_| {
             params::save_from_ui(&ui_);
             ui_.set_general_settings_visible(false);
+            crate::ops::refresh_ops(&ui_);
         });
         ui_cmd!(on_general_settings_cancel() |ui_| {
             params::load_into_ui(&ui_);

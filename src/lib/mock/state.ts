@@ -394,6 +394,7 @@ function fullState(): MockData {
 	s.genColorA = 1;
 	s.genColorB = 2;
 	s.genSortWithinDay = false;
+	s.genSortAsc = false;
 	s.genThousandSep = true;
 	s.genUseDebts = true;
 	s.genBackupData = true;

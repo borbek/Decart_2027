@@ -315,6 +315,7 @@ export const initialState: AppState = {
   genColorA: 1,
   genColorB: 2,
   genSortWithinDay: false,
+  genSortAsc: false,
   genThousandSep: true,
   genUseDebts: false,
   genBackupData: false,

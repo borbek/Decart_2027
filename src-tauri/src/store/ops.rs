@@ -40,6 +40,8 @@ pub struct OpFilter {
     pub sel_ids: Vec<i64>,
     /// «Выбрать все, за исключением» отмеченных.
     pub exclude_all: bool,
+    /// Направление по дате: false — по убыванию (свежие сверху), true — по возрастанию.
+    pub sort_asc: bool,
 }
 
 // ---------- op_expr_raw ----------
@@ -168,6 +170,9 @@ pub struct RawOp {
 
 // ---------- list_ops ----------
 /// Список операций по фильтру: свежие сверху (дата, затем id по убыванию).
+/// При `f.sort_asc` порядок обратный (старые сверху) — список разворачивается
+/// после запроса, чтобы бегущий баланс и якорь долговых групп считались по
+/// обычному (от свежих) порядку.
 pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
     let (where_clause, values) = op_expr_raw(f);
     let where_sql = if where_clause.is_empty() {
@@ -213,7 +218,11 @@ pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
             pair_id: r.get::<_, i64>(17).unwrap_or(0),
         })
     })?;
-    rows.collect()
+    let mut list: Vec<RawOp> = rows.collect::<Result<_, _>>()?;
+    if f.sort_asc {
+        list.reverse();
+    }
+    Ok(list)
 }
 
 // ---------- OpFlagRef ----------
@@ -475,6 +484,27 @@ mod tests {
         assert_eq!(rows[2].date, "01.02.2026");
         assert!(!rows[0].is_income);
         assert!(rows[1].is_income);
+    }
+
+    #[test]
+    fn list_ops_orders_asc_when_enabled() {
+        let (conn, a, _b) = seeded();
+        let cat: i64 = conn.query_row("SELECT id FROM categories LIMIT 1", [], |r| r.get(0)).unwrap();
+        let cur: i64 = conn.query_row("SELECT currency_id FROM accounts WHERE id = ?1", params![a], |r| r.get(0)).unwrap();
+        for (date, sum, inc) in [("02.02.2026", 10.0, 1), ("01.02.2026", 5.0, 0), ("05.02.2026", 7.0, 0)] {
+            conn.execute(
+                "INSERT INTO operations (date, account_id, category_id, currency_id, sum, is_income) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![date, a, cat, cur, sum, inc],
+            )
+            .unwrap();
+        }
+        let f = OpFilter { sort_asc: true, ..Default::default() };
+        let rows = list_ops(&conn, &f).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].date, "01.02.2026");
+        assert_eq!(rows[1].date, "02.02.2026");
+        assert_eq!(rows[2].date, "05.02.2026");
     }
 
     // ---------- account_balance ----------

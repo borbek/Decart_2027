@@ -101,7 +101,7 @@ pub fn build_rows_result(
     }
 
     let amounts = Amounts::load(conn);
-    let (rows, rub_raw, metas) = base_rows(conn, list, &amounts);
+    let (rows, rub_raw, metas) = base_rows(conn, list, &amounts, filter.sort_asc);
     let mut out = expand_groups(&metas, rows, &rub_raw, expanded, &amounts);
     attach_flags(conn, &mut out);
     Ok(out)
@@ -116,6 +116,7 @@ fn base_rows(
     conn: &Connection,
     list: Vec<ops::RawOp>,
     amounts: &Amounts,
+    asc: bool,
 ) -> (Vec<UiOpRow>, Vec<Option<f64>>, Vec<GroupMeta>) {
     let national = amounts.national;
     // «Рубли» и «Баланс» — в национальной валюте: суммы разных валют
@@ -131,9 +132,10 @@ fn base_rows(
         }
     };
 
-    // бегущий баланс: операции приходят DESC (свежие сверху)
+    // бегущий баланс: при DESC (свежие сверху) идём от итога вниз, при ASC
+    // (старые сверху) — накапливаем от нуля
     let total: f64 = list.iter().filter_map(to_national).sum();
-    let mut running = total;
+    let mut running = if asc { 0.0 } else { total };
 
     let cap = list.len();
     let mut rows: Vec<UiOpRow> = Vec::with_capacity(cap);
@@ -141,12 +143,19 @@ fn base_rows(
     let mut metas: Vec<GroupMeta> = Vec::with_capacity(cap);
     for o in list {
         let signed = to_national(&o);
+        if asc
+            && let Some(v) = signed
+        {
+            running += v;
+        }
         let balance = match signed {
             // отрицательный ноль печатать не надо
             Some(_) => amounts.fmt(if running == 0.0 { 0.0 } else { running }, national),
             None => String::new(),
         };
-        if let Some(v) = signed {
+        if !asc
+            && let Some(v) = signed
+        {
             running -= v;
         }
         // сумма форматируется один раз; «Расход»/«Приход» делят готовое значение
@@ -419,6 +428,20 @@ mod tests {
         assert_eq!(rows[1].balance, "100,00");
         assert_eq!(rows[1].expense, "");
         assert_eq!(rows[1].income, "100,00");
+    }
+
+    #[test]
+    fn running_balance_ascending_accumulates_from_zero() {
+        let (conn, a, cat, cur) = seeded();
+        insert_op(&conn, a, cat, cur, "01.02.2026", 100.0, true);
+        insert_op(&conn, a, cat, cur, "02.02.2026", 30.0, false);
+        let f = OpFilter { sort_asc: true, ..Default::default() };
+        let rows = build_rows(&conn, &f, &HashSet::new());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].date, "01.02.2026");
+        assert_eq!(rows[0].balance, "100,00");
+        assert_eq!(rows[1].date, "02.02.2026");
+        assert_eq!(rows[1].balance, "70,00");
     }
 
     #[test]

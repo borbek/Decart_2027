@@ -486,6 +486,7 @@ export interface AppState {
   genColorA: number;
   genColorB: number;
   genSortWithinDay: boolean;
+  genSortAsc: boolean;
   genThousandSep: boolean;
   genUseDebts: boolean;
   genBackupData: boolean;

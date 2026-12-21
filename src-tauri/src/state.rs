@@ -436,6 +436,7 @@ ui_state! {
             "genColorA" gen_color_a, get_gen_color_a, set_gen_color_a: i32 = 1;
             "genColorB" gen_color_b, get_gen_color_b, set_gen_color_b: i32 = 2;
             "genSortWithinDay" gen_sort_within_day, get_gen_sort_within_day, set_gen_sort_within_day: bool = false;
+            "genSortAsc" gen_sort_asc, get_gen_sort_asc, set_gen_sort_asc: bool = false;
             "genThousandSep" gen_thousand_sep, get_gen_thousand_sep, set_gen_thousand_sep: bool = true;
             "genUseDebts" gen_use_debts, get_gen_use_debts, set_gen_use_debts: bool = false;
             "genBackupData" gen_backup_data, get_gen_backup_data, set_gen_backup_data: bool = false;

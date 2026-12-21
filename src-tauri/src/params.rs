@@ -68,6 +68,7 @@ pub fn load_into_ui(ui: &MainWindow) {
     ui.set_gen_color_a(i("gen.color_a", 1) as i32);
     ui.set_gen_color_b(i("gen.color_b", 2) as i32);
     ui.set_gen_sort_within_day(b("gen.sort_within_day", false));
+    ui.set_gen_sort_asc(b("gen.sort_asc", false));
     ui.set_gen_thousand_sep(b("gen.thousand_sep", true));
     ui.set_gen_use_debts(b("gen.use_debts", false));
     ui.set_gen_backup_data(b("gen.backup_data", false));
@@ -96,6 +97,7 @@ pub fn save_from_ui(ui: &MainWindow) {
     set(&conn, "gen.color_a", &ui.get_gen_color_a().to_string());
     set(&conn, "gen.color_b", &ui.get_gen_color_b().to_string());
     set_bool(&conn, "gen.sort_within_day", ui.get_gen_sort_within_day());
+    set_bool(&conn, "gen.sort_asc", ui.get_gen_sort_asc());
     set_bool(&conn, "gen.thousand_sep", ui.get_gen_thousand_sep());
     set_bool(&conn, "gen.use_debts", ui.get_gen_use_debts());
     set_bool(&conn, "gen.backup_data", ui.get_gen_backup_data());

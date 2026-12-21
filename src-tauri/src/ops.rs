@@ -27,8 +27,9 @@ const BOOKMARK_REPO: BookmarkRepo = BookmarkRepo;
 // Раскрытые группы детализации (group_id), сохраняются между перезагрузками таблицы.
 static EXPANDED: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
-// Операция, созданная через «Операции → Добавить»: показывается последней строкой
-// (в обход сортировки по дате), пока не будет добавлена следующая.
+// Операция, созданная через «Операции → Добавить»: показывается на краю
+// таблицы (в начале при сортировке по убыванию, в конце — по возрастанию),
+// пока не будет добавлена следующая.
 static PIN_BOTTOM_ID: AtomicI64 = AtomicI64::new(0);
 
 /// Снимок множества раскрытых групп детализации (копия под мьютексом).
@@ -102,6 +103,7 @@ pub fn load_ops(ui: &MainWindow, conn: &Connection) {
             flag_id: d.flag_id as i64,
             direction: d.direction,
             contents: d.contents.to_string().trim().to_string(),
+            sort_asc: ui.get_gen_sort_asc(),
             ..OpFilter::default()
         }
     };
@@ -141,15 +143,22 @@ pub fn load_ops(ui: &MainWindow, conn: &Connection) {
         }
     };
 
-    // только что добавленная операция показывается последней строкой;
-    // привязка действует ровно на одну загрузку
+    // только что добавленная операция переносится на край таблицы, к которому
+    // она будет «прибита» после заполнения: в начало при сортировке по
+    // убыванию (новые сверху) и в конец при сортировке по возрастанию.
+    // Привязка действует ровно на одну загрузку.
     let pin = PIN_BOTTOM_ID.swap(0, Ordering::Relaxed);
     let mut pinned_row: i32 = -1;
     if pin > 0
         && let Some(pos) = rows.iter().position(|r| r.id == pin && r.detail_role == 0) {
             let row = rows.remove(pos);
-            rows.push(row);
-            pinned_row = rows.len() as i32 - 1;
+            if ui.get_gen_sort_asc() {
+                rows.push(row);
+                pinned_row = rows.len() as i32 - 1;
+            } else {
+                rows.insert(0, row);
+                pinned_row = 0;
+            }
         }
 
     // Одна общая пустая модель меток: строки без меток ссылаются на неё,
@@ -207,7 +216,7 @@ pub fn load_ops(ui: &MainWindow, conn: &Connection) {
     let count = ops.iter().filter(|r| r.detail_role != 1).count() as i64;
 
     ui.set_ops(ListModel::from(ops));
-    // Новая операция ушла в конец таблицы — прокручиваем список к ней.
+    // Новая операция встала на край таблицы — прокручиваем список к ней.
     if pinned_row >= 0 {
         ui.set_op_ensure_row(pinned_row);
     }
@@ -745,7 +754,8 @@ pub fn save_op(ui: &MainWindow) {
         let _ = tx.commit();
     }
     ui.set_op_dialog_visible(false);
-    // новая операция показывается последней строкой текущей вкладки и выделяется
+    // новая операция показывается на краю текущей таблицы (по направлению
+    // сортировки) и выделяется
     if created_id > 0 {
         PIN_BOTTOM_ID.store(created_id, Ordering::Relaxed);
         refresh_ops(ui);
@@ -1345,7 +1355,8 @@ pub fn debt_return_add(ui: &MainWindow, op_id: i32) {
 // ---------- add_op_inline ----------
 // Пункт «Операции → Добавить»: создаёт операцию в таблице и открывает её для
 // инлайн-редактирования (без диалога).
-/// Создаёт операцию в текущем счёте, ставит её последней строкой и открывает на правку.
+/// Создаёт операцию в текущем счёте, ставит на край таблицы по направлению
+/// сортировки и открывает на правку.
 pub fn add_op_inline(ui: &MainWindow) {
     let conn = open_db().unwrap();
     let d = ui.get_filter_draft();

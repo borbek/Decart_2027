@@ -37,6 +37,15 @@
 				<input class="input w80" type="number" value={appState.genColorB} oninput={(e) => patchOne('genColorB', Number(e.currentTarget.value) || 0)} />
 			</div>
 			<div class="section-label">Таблица операций</div>
+			<label class="form-row">
+				<span class="form-label">Сортировка операций:</span>
+				<span class="form-control">
+					<select class="input w220" value={appState.genSortAsc ? 1 : 0} onchange={(e) => patchOne('genSortAsc', Number(e.currentTarget.value) === 1)}>
+						<option value={0}>По убыванию (новые сверху)</option>
+						<option value={1}>По возрастанию (новые снизу)</option>
+					</select>
+				</span>
+			</label>
 			{@render check('genSortWithinDay', 'сортировать внутри дня')}
 			{@render check('genThousandSep', 'разделять тысячи')}
 			{@render check('genUseDebts', 'учитывать долги и ссуды')}
