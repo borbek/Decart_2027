@@ -1250,8 +1250,9 @@ fn find_detail_row(conn: &Connection, key: i64) -> rusqlite::Result<OpDetailRow>
 /// Создаёт операцию-деталь (сумма 0) в группе головной строки.
 /// Для «Долга»/«Ссуды» категория меняется на «Возврат долга»/«Возврат
 /// ссуды», знак — на противоположный; возврат привязывается к `debt_id`.
-/// Возвращает ключ группы, чтобы её раскрыть, либо None.
-fn insert_detail_child(conn: &Connection, row: OpDetailRow) -> Option<i64> {
+/// Если `force_today`, дата — сегодня (для возвратов), иначе — дата головы.
+/// Возвращает ключ группы, id новой операции и имя возврата (если было), либо None.
+fn insert_detail_child(conn: &Connection, row: OpDetailRow, force_today: bool) -> Option<(i64, i64, Option<String>)> {
     let (op_id, op_group, date, acc, cur, conf, cat, debt_id) = row;
     let cat_name: String = conn
         .query_row("SELECT name FROM categories WHERE id = ?1", params![cat], |r| r.get(0))
@@ -1261,6 +1262,7 @@ fn insert_detail_child(conn: &Connection, row: OpDetailRow) -> Option<i64> {
         "Ссуда" => Some("Возврат ссуды"),
         _ => None,
     };
+    let date = if force_today { today_rus() } else { date };
     let find_return = |conn: &Connection, name: &str| -> Option<(i64, bool)> {
         conn.query_row("SELECT id, direction FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? == 0))
@@ -1296,15 +1298,20 @@ fn insert_detail_child(conn: &Connection, row: OpDetailRow) -> Option<i64> {
         return None;
     }
     let debt_role = if debt_id > 0 && ret_name.is_some() { 1 } else { 0 };
+    let mut new_id = 0;
     if let Ok(tx) = conn.unchecked_transaction() {
         let _ = tx.execute_logged(
             "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, debt_id, debt_role, op_type) \
              VALUES (?1,?2,?3,0,0,'','',0,?4,?7,?5,'',0,?6,?8,?9,0)",
             params![date, acc, child_cat, cur, conf, g, child_income, debt_id, debt_role],
         );
+        new_id = tx.last_insert_rowid();
         let _ = tx.commit();
     }
-    Some(g)
+    if new_id <= 0 {
+        return None;
+    }
+    Some((g, new_id, ret_name.map(|s| s.to_string())))
 }
 
 // ---------- detail_add_op ----------
@@ -1319,7 +1326,7 @@ pub fn detail_add_op(ui: &MainWindow, group_id: i32) {
         info_dialog(ui, "Детализация", "Не удалось найти операции детализации.");
         return;
     };
-    let Some(g) = insert_detail_child(&conn, row) else {
+    let Some((g, _new_id, _ret_name)) = insert_detail_child(&conn, row, false) else {
         return;
     };
     // раскрываем группу, чтобы добавленный возврат был виден
@@ -1345,11 +1352,19 @@ pub fn debt_return_add(ui: &MainWindow, op_id: i32) {
     ) else {
         return;
     };
-    let Some(g) = insert_detail_child(&conn, row) else {
+    let Some((g, new_id, ret_name)) = insert_detail_child(&conn, row, true) else {
         return;
     };
     set_group_expanded(g);
     refresh_ops(ui);
+    // Возврат долга — расход, возврат ссуды — приход;
+    // сразу переводим фокус на соответствующую ячейку
+    let col = match ret_name.as_deref() {
+        Some("Возврат долга") => 5,
+        Some("Возврат ссуды") => 6,
+        _ => 5,
+    };
+    focus_edit_new(ui, new_id, col);
 }
 
 // ---------- add_op_inline ----------
