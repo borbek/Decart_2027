@@ -254,6 +254,46 @@
 		return appState.opEditRow === idx && appState.opEditCol === col;
 	}
 
+	/** Можно ли открыть эту ячейку на правку (те же правила, что в startEdit). */
+	function cellEditable(r: OperationRow, def: ColDef): boolean {
+		if (!isEditable(r)) return false;
+		if (def.key === 'flags') return false;
+		if (
+			def.key === 'account' ||
+			def.key === 'currency' ||
+			def.key === 'rub' ||
+			def.key === 'balance' ||
+			def.key === 'remainPct'
+		) return false;
+		const head = r.detailRole === 1;
+		const isDebt = head && (r.category === 'Долг' || r.category === 'Ссуда');
+		if (def.key === 'date' && head && !isDebt) return false;
+		if (def.key === 'expense' || def.key === 'income') return canEditAmount(r, def);
+		return (
+			def.key === 'date' ||
+			def.key === 'category' ||
+			def.key === 'contents' ||
+			def.key === 'address' ||
+			def.key === 'destination' ||
+			def.key === 'notes'
+		);
+	}
+
+	/** Следующая редактируемая ячейка в той же строке после col. */
+	function nextEditableCell(rowIdx: number, col: number, opId: number | undefined) {
+		const idx = opId !== undefined ? rows.findIndex((r) => r.id === opId) : rowIdx;
+		if (idx < 0) return null;
+		const r = rows[idx];
+		if (!r) return null;
+		const cur = visibleCols.findIndex((c) => c.col === col);
+		if (cur < 0) return null;
+		for (let i = cur + 1; i < visibleCols.length; i++) {
+			const def = visibleCols[i];
+			if (cellEditable(r, def)) return { row: idx, col: def.col };
+		}
+		return null;
+	}
+
 	function cellAnchor(e: MouseEvent): HTMLElement | null {
 		const t = e.target as HTMLElement | null;
 		return t?.closest('.td') as HTMLElement | null;
@@ -401,9 +441,28 @@
 		void send('on_cell_committed', { row, col, val });
 	}
 
-	function commitEnter(row: number, col: number, val: string) {
-		muteBlur();
-		void send('on_cell_committed', { row, col, val });
+	let enterBusy = false;
+
+	async function commitEnter(row: number, col: number, val: string) {
+		if (enterBusy) return;
+		enterBusy = true;
+		try {
+			muteBlur();
+			const opId = rows[row]?.id;
+			await send('on_cell_committed', { row, col, val });
+			const next = nextEditableCell(row, col, opId);
+			if (!next) return;
+			await send('on_row_selected', { idx: next.row });
+			await send('on_cell_clicked', { row: next.row, col: next.col });
+		} finally {
+			enterBusy = false;
+		}
+	}
+
+	function cellKeyDown(e: KeyboardEvent, row: number, col: number, val: string) {
+		if (e.key !== 'Enter') return;
+		e.preventDefault();
+		void commitEnter(row, col, val);
 	}
 
 	function cancelFlags() {
@@ -577,16 +636,16 @@
 								{#if def.key === 'date'}
 									{#if edit}
 										<span class="cell-edit">
-											<input class="cell-input" use:focusOnMount value={r.date} onblur={(e) => commit(vi.index, 0, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 0, e.currentTarget.value); }} />
+											<input class="cell-input" use:focusOnMount value={r.date} onblur={(e) => commit(vi.index, 0, e.currentTarget.value)} onkeydown={(e) => cellKeyDown(e, vi.index, 0, e.currentTarget.value)} />
 											<button class="calc-trigger" title="Календарь" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openDatePop(e, vi.index, r.date); }}>▾</button>
 										</span>
 									{:else}
-										<span>{r.detailRole === 2 ? '' : r.date}</span>
+										<span>{r.date}</span>
 									{/if}
 								{:else if def.key === 'category'}
 									{#if edit}
 										<span class="cell-edit">
-											<input class="cell-input" use:focusOnMount value={r.category} onblur={(e) => commit(vi.index, 1, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 1, e.currentTarget.value); }} />
+											<input class="cell-input" use:focusOnMount value={r.category} onblur={(e) => commit(vi.index, 1, e.currentTarget.value)} onkeydown={(e) => cellKeyDown(e, vi.index, 1, e.currentTarget.value)} />
 											<button class="calc-trigger" title="Список" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openComboPop(e, vi.index, def, r.category); }}>▾</button>
 										</span>
 									{:else if canAddDebtReturn(r)}
@@ -605,14 +664,14 @@
 									{/if}
 								{:else if def.key === 'contents'}
 									{#if edit}
-										<input class="cell-input" use:focusOnMount value={r.contents} onblur={(e) => commit(vi.index, 2, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 2, e.currentTarget.value); }} />
+										<input class="cell-input" use:focusOnMount value={r.contents} onblur={(e) => commit(vi.index, 2, e.currentTarget.value)} onkeydown={(e) => cellKeyDown(e, vi.index, 2, e.currentTarget.value)} />
 									{:else}
 										<span class:muted={r.isUnconfirmed}>{r.contents}</span>
 									{/if}
 								{:else if def.key === 'address'}
 									{#if edit}
 										<span class="cell-edit">
-											<input class="cell-input" use:focusOnMount value={r.address} onblur={(e) => commit(vi.index, 3, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 3, e.currentTarget.value); }} />
+											<input class="cell-input" use:focusOnMount value={r.address} onblur={(e) => commit(vi.index, 3, e.currentTarget.value)} onkeydown={(e) => cellKeyDown(e, vi.index, 3, e.currentTarget.value)} />
 											<button class="calc-trigger" title="Список" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openComboPop(e, vi.index, def, r.address, r.category); }}>▾</button>
 										</span>
 									{:else}
@@ -621,7 +680,7 @@
 								{:else if def.key === 'destination'}
 									{#if edit}
 										<span class="cell-edit">
-											<input class="cell-input" use:focusOnMount value={r.destination} onblur={(e) => commit(vi.index, 4, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 4, e.currentTarget.value); }} />
+											<input class="cell-input" use:focusOnMount value={r.destination} onblur={(e) => commit(vi.index, 4, e.currentTarget.value)} onkeydown={(e) => cellKeyDown(e, vi.index, 4, e.currentTarget.value)} />
 											<button class="calc-trigger" title="Список" onmousedown={(e) => e.preventDefault()} onclick={(e) => { e.stopPropagation(); openComboPop(e, vi.index, def, r.destination); }}>▾</button>
 										</span>
 									{:else}
@@ -632,7 +691,7 @@
 									{@const value = def.key === 'expense' ? r.expense : r.income}
 									{#if edit}
 										<span class="cell-edit">
-											<input class="cell-input" use:focusOnMount value={value} onblur={(e) => commit(vi.index, col, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, col, e.currentTarget.value); }} />
+											<input class="cell-input" use:focusOnMount value={value} onblur={(e) => commit(vi.index, col, e.currentTarget.value)} onkeydown={(e) => cellKeyDown(e, vi.index, col, e.currentTarget.value)} />
 											<button
 												class="calc-trigger"
 												title="Калькулятор"
@@ -651,7 +710,7 @@
 									</span>
 								{:else if def.key === 'notes'}
 									{#if edit}
-										<input class="cell-input" use:focusOnMount value={r.notes} onblur={(e) => commit(vi.index, 9, e.currentTarget.value)} onkeydown={(e) => { if (e.key === 'Enter') commitEnter(vi.index, 9, e.currentTarget.value); }} />
+										<input class="cell-input" use:focusOnMount value={r.notes} onblur={(e) => commit(vi.index, 9, e.currentTarget.value)} onkeydown={(e) => cellKeyDown(e, vi.index, 9, e.currentTarget.value)} />
 									{:else}
 										<span class="muted">{r.notes}</span>
 									{/if}

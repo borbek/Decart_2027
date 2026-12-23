@@ -347,7 +347,11 @@ fn expand_groups(
                 let mut child = slots[k].take().expect("строка-деталь переносится один раз");
                 child.detail_role = 2;
                 child.group_id = g;
-                child.date = String::new();
+                // Возвраты долга/ссуды показывают свою дату (по умолчанию — текущую),
+                // остальные детали дату не отображают.
+                if !matches!(child.category.as_str(), "Возврат долга" | "Возврат ссуды") {
+                    child.date = String::new();
+                }
                 child.balance = String::new();
                 child.remain = String::new();
                 child.remain_pct = String::new();
@@ -566,6 +570,29 @@ mod tests {
         assert_eq!(rows[1].category, "Долг");
         assert_eq!(rows[1].detail_role, 1);
         assert_eq!(rows[1].child_count, 1);
+    }
+
+    #[test]
+    fn expanded_debt_return_keeps_date() {
+        let (conn, a, _cat, cur) = seeded();
+        crate::debts::ensure_categories(&conn);
+        let debt_cat: i64 = conn.query_row("SELECT id FROM categories WHERE name = 'Долг'", [], |r| r.get(0)).unwrap();
+        let ret_cat: i64 = conn
+            .query_row("SELECT id FROM categories WHERE name = 'Возврат долга'", [], |r| r.get(0))
+            .unwrap();
+        let head = insert_op(&conn, a, debt_cat, cur, "01.02.2026", 100.0, true);
+        let ret = insert_op(&conn, a, ret_cat, cur, "23.12.2026", 100.0, false);
+        conn.execute(
+            "UPDATE operations SET group_id = ?1 WHERE id IN (?1, ?2)",
+            params![head, ret],
+        ).unwrap();
+
+        let rows = build_rows(&conn, &OpFilter::default(), &HashSet::from([head]));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].detail_role, 1);
+        assert_eq!(rows[1].detail_role, 2);
+        assert_eq!(rows[1].category, "Возврат долга");
+        assert_eq!(rows[1].date, "23.12.2026");
     }
 
     #[test]
