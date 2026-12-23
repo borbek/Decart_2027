@@ -77,6 +77,7 @@ struct GroupMeta {
     sum: f64,
     is_income: bool,
     currency_id: i64,
+    category: String,
 }
 
 // ---------- build_rows ----------
@@ -171,6 +172,7 @@ fn base_rows(
             sum: o.sum,
             is_income: o.is_income,
             currency_id: o.currency_id,
+            category: o.category.clone(),
         });
         rub_raw.push(signed);
         // Головная строка долга/ссуды: остаток долга и сумма начисленных процентов.
@@ -294,6 +296,27 @@ fn expand_groups(
         });
         let head = if let Some(pk) = debt_parent {
             let mut h = slots[pk].take().expect("строка долга переносится один раз");
+            // У долгов/ссуд, заведённых прямо в таблице (без записи в `debts`),
+            // остаток считаем по группе: выдача минус возвраты.
+            if h.remain.is_empty() {
+                let is_loan = h.category == "Ссуда";
+                let (issue_cat, ret_cat) = if is_loan {
+                    ("Ссуда", "Возврат ссуды")
+                } else {
+                    ("Долг", "Возврат долга")
+                };
+                let mut issued = 0.0;
+                let mut returned = 0.0;
+                for &k in members {
+                    let m = &metas[k];
+                    if m.category == issue_cat {
+                        issued += m.sum;
+                    } else if m.category == ret_cat {
+                        returned += m.sum;
+                    }
+                }
+                h.remain = amounts.fmt((issued - returned).max(0.0), metas[pk].currency_id);
+            }
             // реальный id: строка долга/ссуды редактируется как обычная,
             // а группа нужна только для раскрытия возвратов
             h.is_selected = head_sel;
@@ -570,6 +593,7 @@ mod tests {
         assert_eq!(rows[1].category, "Долг");
         assert_eq!(rows[1].detail_role, 1);
         assert_eq!(rows[1].child_count, 1);
+        assert_eq!(rows[1].remain, "70,00");
     }
 
     #[test]
