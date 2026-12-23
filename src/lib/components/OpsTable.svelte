@@ -108,31 +108,43 @@
 		})),
 	);
 
-	const rowCtxItems: CtxMenuItem[] = [
-		{ id: 'cut', label: 'Вырезать' },
-		{ id: 'copy', label: 'Скопировать' },
-		{ id: 'paste', label: 'Вставить' },
-		{ separator: true },
-		{ id: 'add', label: 'Добавить' },
-		{ id: 'delete', label: 'Удалить' },
-		{ separator: true },
-		{ id: 'detail', label: 'Детализировать' },
-		{ id: 'undetail', label: 'Удалить детализацию' },
-		{ separator: true },
-		{ id: 'period', label: 'Периодичность...' },
-		{ id: 'period-cancel', label: 'Отменить периодичность' },
-		{ separator: true },
-		{
-			id: 'bank',
-			label: 'Банк',
-			children: [
-				{ id: 'bank-load', label: 'Загрузить выписку' },
-				{ id: 'bank-send', label: 'Отправить платежи' },
-			],
-		},
-		{ separator: true },
-		{ id: 'props', label: 'Свойства...' },
-	];
+	const rowCtxItems = $derived.by((): CtxMenuItem[] => {
+		const r = rowCtx ? rows[rowCtx.idx] : undefined;
+		const detailed = !!r && r.detailRole !== 0;
+		const periodic = !!r && !!r.isPeriodic;
+		const debtRow = !!r && (
+			r.category === 'Долг' ||
+			r.category === 'Ссуда' ||
+			r.category.startsWith('Возврат ') ||
+			r.category.startsWith('Начисление %')
+		);
+		const noDetail = debtTab || debtRow;
+		return [
+			{ id: 'cut', label: 'Вырезать' },
+			{ id: 'copy', label: 'Скопировать' },
+			{ id: 'paste', label: 'Вставить' },
+			{ separator: true },
+			{ id: 'add', label: 'Добавить' },
+			{ id: 'delete', label: 'Удалить' },
+			{ separator: true },
+			{ id: 'detail', label: 'Детализировать', disabled: noDetail || detailed },
+			{ id: 'undetail', label: 'Удалить детализацию', disabled: noDetail || !detailed },
+			{ separator: true },
+			{ id: 'period', label: 'Периодичность...' },
+			{ id: 'period-cancel', label: 'Отменить периодичность', disabled: !periodic },
+			{ separator: true },
+			{
+				id: 'bank',
+				label: 'Банк',
+				children: [
+					{ id: 'bank-load', label: 'Загрузить выписку' },
+					{ id: 'bank-send', label: 'Отправить платежи' },
+				],
+			},
+			{ separator: true },
+			{ id: 'props', label: 'Свойства...' },
+		];
+	});
 
 	function openHeadCtx(e: MouseEvent) {
 		e.preventDefault();
@@ -441,11 +453,11 @@
 		void send('on_cell_committed', { row, col, val });
 	}
 
-	let enterBusy = false;
+	let tabBusy = false;
 
-	async function commitEnter(row: number, col: number, val: string) {
-		if (enterBusy) return;
-		enterBusy = true;
+	async function commitAdvance(row: number, col: number, val: string) {
+		if (tabBusy) return;
+		tabBusy = true;
 		try {
 			muteBlur();
 			const opId = rows[row]?.id;
@@ -455,14 +467,40 @@
 			await send('on_row_selected', { idx: next.row });
 			await send('on_cell_clicked', { row: next.row, col: next.col });
 		} finally {
-			enterBusy = false;
+			tabBusy = false;
+		}
+	}
+
+	function commitFinish(row: number, col: number, val: string) {
+		muteBlur();
+		void send('on_cell_committed', { row, col, val });
+	}
+
+	function cancelCellEdit() {
+		muteBlur();
+		closeAllPops();
+		if (appState.opEditRow >= 0) {
+			patchOne('opEditRow', -1);
+			patchOne('opEditCol', -1);
 		}
 	}
 
 	function cellKeyDown(e: KeyboardEvent, row: number, col: number, val: string) {
-		if (e.key !== 'Enter') return;
-		e.preventDefault();
-		void commitEnter(row, col, val);
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			e.stopPropagation();
+			cancelCellEdit();
+			return;
+		}
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			if (!e.repeat) commitFinish(row, col, val);
+			return;
+		}
+		if (e.key === 'Tab' && !e.shiftKey) {
+			e.preventDefault();
+			if (!e.repeat) void commitAdvance(row, col, val);
+		}
 	}
 
 	function cancelFlags() {
@@ -535,6 +573,7 @@
 		datePop = null;
 		comboPop = null;
 		if (appState.opEditRow >= 0) {
+			muteBlur();
 			patchOne('opEditRow', -1);
 			patchOne('opEditCol', -1);
 		}

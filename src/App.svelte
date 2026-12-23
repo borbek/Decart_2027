@@ -33,6 +33,8 @@
 	});
 </script>
 
+<svelte:window oncontextmenu={(e) => e.preventDefault()} />
+
 <div class="app">
 	<svelte:boundary onerror={(e) => console.error('[render]', e)}>
 		<AppMenu />

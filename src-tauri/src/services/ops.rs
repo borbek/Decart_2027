@@ -39,6 +39,7 @@ pub struct UiOpRow {
     pub detail_role: i32,
     pub group_id: i64,
     pub child_count: i32,
+    pub is_periodic: bool,
     pub flags: Vec<OpFlagRef>,
     pub is_auto: bool,
 }
@@ -224,6 +225,7 @@ fn base_rows(
             detail_role: 0,
             group_id: o.group_id,
             child_count: 0,
+            is_periodic: o.is_periodic,
             flags: Vec::new(),
             is_auto,
         });
@@ -356,6 +358,7 @@ fn expand_groups(
                 detail_role: 1,
                 group_id: g,
                 child_count: members.len() as i32,
+                is_periodic: false,
                 flags: Vec::new(),
                 is_auto: false,
             }

@@ -197,6 +197,7 @@ export function saveOp(): Patches {
 			detailRole: 0,
 			groupId: 0,
 			childCount: 0,
+			isPeriodic: false,
 			isAuto: false,
 		};
 		s.ops.push(row);

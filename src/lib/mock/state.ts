@@ -179,6 +179,7 @@ function buildOps(): { ops: OperationRow[]; values: Map<number, number>; balance
 			detailRole: 0,
 			groupId: 0,
 			childCount: 0,
+			isPeriodic: false,
 			isAuto: false,
 		});
 		values.set(id, raw.value);
@@ -498,6 +499,7 @@ function fullState(): MockData {
 			detailRole: 2,
 			groupId: headId,
 			childCount: 0,
+			isPeriodic: false,
 			isAuto: false,
 		}));
 		data.detailChildren.set(headId, children);

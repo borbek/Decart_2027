@@ -166,6 +166,7 @@ pub struct RawOp {
     pub to_account_id: i64,
     pub to_account_name: String,
     pub pair_id: i64,
+    pub is_periodic: bool,
 }
 
 // ---------- list_ops ----------
@@ -183,7 +184,7 @@ pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
     let sql = format!(
         "SELECT o.id, o.date, o.contents, o.notes, o.sum, o.is_income, o.is_confirmed, o.currency_id, \
                 a.name, c.name, d.name, ad.name, o.group_id, o.debt_id, o.debt_role, \
-                o.to_account_id, a2.name, o.pair_id \
+                o.to_account_id, a2.name, o.pair_id, (o.periodicity <> '') \
          FROM operations o \
          LEFT JOIN accounts a ON a.id = o.account_id \
          LEFT JOIN categories c ON c.id = o.category_id \
@@ -216,6 +217,7 @@ pub fn list_ops(conn: &Connection, f: &OpFilter) -> StoreResult<Vec<RawOp>> {
             to_account_id: r.get::<_, i64>(15).unwrap_or(0),
             to_account_name: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
             pair_id: r.get::<_, i64>(17).unwrap_or(0),
+            is_periodic: r.get::<_, i64>(18).unwrap_or(0) != 0,
         })
     })?;
     let mut list: Vec<RawOp> = rows.collect::<Result<_, _>>()?;

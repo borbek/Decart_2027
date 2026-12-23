@@ -48,6 +48,7 @@ export interface OperationRow {
   detailRole: number;
   groupId: number;
   childCount: number;
+  isPeriodic: boolean;
   isAuto: boolean;
 }
 

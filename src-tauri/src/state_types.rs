@@ -96,6 +96,8 @@ pub struct OperationRow {
     pub group_id: i32,
     /// Поле `child-count` из описания интерфейса.
     pub child_count: i32,
+    /// Операция периодическая (`periodicity <> ''`).
+    pub is_periodic: bool,
     /// Автоматически созданная операция (перевод-пара, начисление %, возврат).
     pub is_auto: bool,
 }

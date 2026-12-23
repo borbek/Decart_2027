@@ -192,6 +192,7 @@ pub fn load_ops(ui: &MainWindow, conn: &Connection) {
             detail_role: r.detail_role,
             group_id: r.group_id as i32,
             child_count: r.child_count,
+            is_periodic: r.is_periodic,
             flags: String::default(),
             is_auto: r.is_auto,
             flags_list: if r.flags.is_empty() {
@@ -1113,6 +1114,16 @@ pub fn op_props_save(ui: &MainWindow) {
     refresh_ops(ui);
 }
 
+// ---------- is_debt_category ----------
+/// Системная категория долга/ссуды (детализация таких операций запрещена).
+fn is_debt_category(name: &str) -> bool {
+    matches!(
+        name,
+        "Долг" | "Ссуда" | "Возврат долга" | "Возврат ссуды"
+            | "Начисление % (расход)" | "Начисление % (доход)"
+    )
+}
+
 // ---------- detail_op ----------
 /// Детализирует операцию: делит сумму пополам и создаёт вторую операцию группы.
 pub fn detail_op(ui: &MainWindow) {
@@ -1121,6 +1132,17 @@ pub fn detail_op(ui: &MainWindow) {
         return;
     };
     let conn = open_db().unwrap();
+    let cat_name: String = conn
+        .query_row(
+            "SELECT COALESCE(c.name, '') FROM operations o LEFT JOIN categories c ON c.id = o.category_id WHERE o.id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if is_debt_category(&cat_name) {
+        info_dialog(ui, "Операция", "Детализация долгов и ссуд недоступна.");
+        return;
+    }
     let g: i64 = conn
         .query_row("SELECT group_id FROM operations WHERE id = ?1", params![id], |r| r.get(0))
         .unwrap_or(0);
@@ -1178,6 +1200,19 @@ pub fn undetail_op(ui: &MainWindow) {
         .unwrap_or(0);
     if g == 0 {
         info_dialog(ui, "Операция", "Операция не детализирована.");
+        return;
+    }
+    let debt_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM operations o LEFT JOIN categories c ON c.id = o.category_id \
+             WHERE o.group_id = ?1 AND c.name IN ('Долг', 'Ссуда', 'Возврат долга', 'Возврат ссуды', \
+             'Начисление % (расход)', 'Начисление % (доход)')",
+            params![g],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if debt_rows > 0 {
+        info_dialog(ui, "Операция", "Удаление детализации долгов и ссуд недоступно.");
         return;
     }
     let rows: Vec<(i64, f64)> = conn
