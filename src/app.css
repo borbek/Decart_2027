@@ -827,6 +827,7 @@
 }
 
 .app-tab {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
@@ -839,10 +840,94 @@
 	border-radius: 4px 4px 0 0;
 	background: #dbe2ea;
 	font-size: 12px;
+	cursor: grab;
 }
 
 .app-tab:hover {
 	background: #e2e8ef;
+}
+
+.app-tab.dragging {
+	opacity: 0.35;
+	cursor: grabbing;
+}
+
+body.tab-dragging,
+body.tab-dragging * {
+	cursor: grabbing !important;
+}
+
+/* Линия-указатель места вставки при перетаскивании вкладки. */
+.app-tab.drop-before::before,
+.app-tab.drop-after::after {
+	content: '';
+	position: absolute;
+	top: -2px;
+	bottom: -2px;
+	width: 3px;
+	border-radius: 2px;
+	background: var(--decart-accent);
+	box-shadow: 0 0 5px color-mix(in oklch, var(--decart-accent) 60%, transparent);
+	pointer-events: none;
+	z-index: 5;
+}
+
+.app-tab.drop-before::before {
+	left: -3px;
+}
+
+.app-tab.drop-after::after {
+	right: -3px;
+}
+
+/* Плавающая копия перетаскиваемой вкладки за курсором. */
+.tab-drag-ghost {
+	position: fixed;
+	z-index: 120;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 9px;
+	max-width: 240px;
+	white-space: nowrap;
+	border: 1px solid var(--decart-accent);
+	border-radius: 4px;
+	background: var(--card);
+	color: var(--foreground);
+	font-size: 12px;
+	font-weight: 600;
+	box-shadow: 0 6px 18px rgb(0 0 0 / 22%);
+	pointer-events: none;
+	opacity: 0.95;
+}
+
+.tab-drag-ghost.tab-group {
+	border-color: var(--decart-accent);
+	background: color-mix(in oklch, var(--decart-accent) 8%, var(--card));
+}
+
+.tab-drag-ghost .tab-dot.group {
+	width: 12px;
+	height: 12px;
+	flex: 0 0 12px;
+	background: transparent;
+	color: var(--decart-accent);
+	display: inline-grid;
+	place-items: center;
+}
+
+.tab-drag-ghost .tab-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 2px;
+	background: var(--primary);
+	flex: 0 0 8px;
+}
+
+.tab-drag-ghost .tab-dot.empty {
+	background: transparent;
+	border: 1px solid var(--muted-foreground);
 }
 
 .app-tab.active {

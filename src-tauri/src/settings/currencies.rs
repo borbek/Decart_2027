@@ -154,13 +154,16 @@ fn persist_cur_edit(ui: &MainWindow) {
 }
 
 // ---------- settings_cur_selected ----------
-/// Выбор валюты в списке: загружает её карточку и курсы.
-pub fn settings_cur_selected(ui: &MainWindow, id: i32) {
-    if ui.get_settings_cur_adding() {
+/// Выбор строки списка (индекс): загружает карточку валюты и её курсы.
+pub fn settings_cur_selected(ui: &MainWindow, idx: i32) {
+    if ui.get_settings_cur_adding() || idx < 0 {
         return;
     }
+    let list: Vec<ComboItem> = ui.get_settings_cur_list().iter().collect();
+    let Some(item) = list.get(idx as usize) else { return };
+    ui.set_settings_cur_select(idx);
     let conn = open_db().unwrap();
-    load_cur(ui, &conn, id as i64);
+    load_cur(ui, &conn, item.id as i64);
 }
 
 // ---------- settings_cur_field_changed ----------

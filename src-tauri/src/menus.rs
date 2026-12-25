@@ -382,25 +382,20 @@ pub fn rebuild_report_menu(ui: &MainWindow) {
             enabled: true,
         },
     ];
-    if let Ok(conn) = open_db()
-        && let Ok(mut st) = conn.prepare("SELECT id, name FROM templates ORDER BY name")
-            && let Ok(rows) = st.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
-            {
-                for (i, (id, name)) in rows.flatten().enumerate() {
-                    items.push(MenuAction {
-                        title: format!("{} {}", i + 1, name).into(),
-                        id: format!("report-tpl-{id}").into(),
-                        checked: false,
-                        menu: "report".into(),
-                        separator: false,
-                        submenu: "".into(),
-                        visible: true,
-                        enabled: true,
-                    });
-                }
-            }
+    if let Ok(conn) = open_db() {
+        for (i, (id, name)) in crate::store::settings::templates_list(&conn).into_iter().enumerate() {
+            items.push(MenuAction {
+                title: format!("{} {}", i + 1, name).into(),
+                id: format!("report-tpl-{id}").into(),
+                checked: false,
+                menu: "report".into(),
+                separator: false,
+                submenu: "".into(),
+                visible: true,
+                enabled: true,
+            });
+        }
+    }
     let mut all: Vec<MenuAction> = ui.get_menu_all().iter().filter(|a| a.menu != "report").collect();
     all.extend(items);
     ui.set_menu_all(ListModel::from(all));

@@ -108,17 +108,16 @@ fn persist_cat_edit(ui: &MainWindow) {
 }
 
 // ---------- settings_cat_selected ----------
-/// Выбор категории в списке: загружает её карточку.
-pub fn settings_cat_selected(ui: &MainWindow, id: i32) {
-    if ui.get_settings_cat_adding() {
+/// Выбор строки списка (индекс): загружает карточку категории.
+pub fn settings_cat_selected(ui: &MainWindow, idx: i32) {
+    if ui.get_settings_cat_adding() || idx < 0 {
         return;
     }
     let list: Vec<ComboItem> = ui.get_settings_cats().iter().collect();
-    if let Some(idx) = list.iter().position(|x| x.id == id) {
-        ui.set_settings_cat_select(idx as i32);
-        let conn = open_db().unwrap();
-        load_cat(ui, &conn, id as i64);
-    }
+    let Some(item) = list.get(idx as usize) else { return };
+    ui.set_settings_cat_select(idx);
+    let conn = open_db().unwrap();
+    load_cat(ui, &conn, item.id as i64);
 }
 
 // ---------- settings_cat_field_changed ----------

@@ -108,7 +108,7 @@
 
 	<div class="settings-body">
 		{#if appState.settingsTab === 0}
-			{@render refList(appState.settingsBookmarks, appState.settingsBookmarkSelect, (i) => void send('on_settings_bookmark_selected', { id: i }), 280)}
+			{@render refList(appState.settingsBookmarks, appState.settingsBookmarkSelect, (i) => void send('on_settings_bookmark_selected', { idx: i }), 280)}
 			<div class="vsep"></div>
 			<div class="pane-form">
 				<div class="dialog-form">
@@ -145,7 +145,7 @@
 				() => void send('on_settings_bookmark_cancel'),
 			)}
 		{:else if appState.settingsTab === 1}
-			{@render refList(appState.settingsSections, appState.settingsSectionSelect, (i) => void send('on_settings_section_selected', { id: i }), 280)}
+			{@render refList(appState.settingsSections, appState.settingsSectionSelect, (i) => void send('on_settings_section_selected', { idx: i }), 280)}
 			<div class="vsep"></div>
 			<div class="pane-form">
 				<div class="dialog-form">
@@ -166,7 +166,7 @@
 				() => void send('on_settings_section_cancel'),
 			)}
 		{:else if appState.settingsTab === 2}
-			{@render refList(appState.settingsAccs, appState.settingsAccSelect, (i) => void send('on_settings_acc_selected', { id: i }))}
+			{@render refList(appState.settingsAccs, appState.settingsAccSelect, (i) => void send('on_settings_acc_selected', { idx: i }))}
 			<div class="vsep"></div>
 			<div class="pane-form scroll-y">
 				<div class="dialog-form">
@@ -220,7 +220,7 @@
 				() => void send('on_settings_acc_cancel'),
 			)}
 		{:else if appState.settingsTab === 3}
-			{@render refList(appState.settingsCats, appState.settingsCatSelect, (i) => void send('on_settings_cat_selected', { id: i }))}
+			{@render refList(appState.settingsCats, appState.settingsCatSelect, (i) => void send('on_settings_cat_selected', { idx: i }))}
 			<div class="vsep"></div>
 			<div class="pane-form">
 				<div class="dialog-form">
@@ -244,7 +244,7 @@
 				() => void send('on_settings_cat_cancel'),
 			)}
 		{:else if appState.settingsTab === 5}
-			{@render refList(appState.settingsDests, appState.settingsDestSelect, (i) => void send('on_settings_dest_selected', { id: i }))}
+			{@render refList(appState.settingsDests, appState.settingsDestSelect, (i) => void send('on_settings_dest_selected', { idx: i }))}
 			<div class="vsep"></div>
 			<div class="pane-form">
 				<div class="dialog-form">
@@ -262,7 +262,7 @@
 				() => void send('on_settings_dest_cancel'),
 			)}
 		{:else if appState.settingsTab === 4}
-			{@render refList(appState.settingsAddrs, appState.settingsAddrSelect, (i) => void send('on_settings_addr_selected', { id: i }))}
+			{@render refList(appState.settingsAddrs, appState.settingsAddrSelect, (i) => void send('on_settings_addr_selected', { idx: i }))}
 			<div class="vsep"></div>
 			<div class="pane-form scroll-y">
 				<div class="dialog-form">
@@ -291,7 +291,7 @@
 				() => void send('on_settings_addr_cancel'),
 			)}
 		{:else if appState.settingsTab === 6}
-			{@render refList(appState.settingsCurList, appState.settingsCurSelect, (i) => void send('on_settings_cur_selected', { id: i }), 240)}
+			{@render refList(appState.settingsCurList, appState.settingsCurSelect, (i) => void send('on_settings_cur_selected', { idx: i }), 240)}
 			<div class="vsep"></div>
 			<div class="pane-form scroll-y">
 				<div class="dialog-form">
@@ -344,7 +344,7 @@
 				</div>
 			</div>
 		{:else if appState.settingsTab === 7}
-			{@render refList(appState.settingsFlags, appState.settingsFlagSelect, (i) => void send('on_settings_flag_selected', { id: i }))}
+			{@render refList(appState.settingsFlags, appState.settingsFlagSelect, (i) => void send('on_settings_flag_selected', { idx: i }))}
 			<div class="vsep"></div>
 			<div class="pane-form">
 				<div class="dialog-form">

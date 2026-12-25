@@ -5,9 +5,10 @@
 
 use crate::ui_model::ListModel;
 use std::collections::HashMap;
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use chrono::Datelike;
 use crate::{ ComboItem, FilterDraft };
+use crate::store::refs as refs_store;
 
 // ---------- to_ss ----------
 /// Преобразует &str в String.
@@ -34,8 +35,7 @@ pub fn parse_f64(s: &str) -> f64 {
 // ---------- digits_of_currency ----------
 /// Число знаков после запятой для валюты (по умолчанию 2).
 pub fn digits_of_currency(conn: &Connection, id: i64) -> i32 {
-    conn.query_row("SELECT digits FROM currencies WHERE id = ?1", params![id], |r| r.get(0))
-        .unwrap_or(2)
+    refs_store::digits_of_currency(conn, id)
 }
 
 // ---------- format_amount ----------
@@ -60,17 +60,7 @@ pub fn format_amount_digits(v: f64, digits: i32) -> String {
 /// Карта валют: id -> (число знаков, краткое обозначение — последнее слово названия).
 /// Позволяет форматировать суммы строк без запроса к БД на каждую строку.
 pub fn currency_map(conn: &Connection) -> HashMap<i64, (i32, String)> {
-    let mut map = HashMap::new();
-    if let Ok(mut st) = conn.prepare("SELECT id, digits, name FROM currencies")
-        && let Ok(rows) = st.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?, r.get::<_, String>(2)?))
-        }) {
-        for (id, digits, name) in rows.flatten() {
-            let short = name.split_whitespace().last().unwrap_or_default().to_string();
-            map.insert(id, (digits, short));
-        }
-    }
-    map
+    refs_store::currency_map(conn)
 }
 
 // ---------- parse_date_rus ----------
@@ -171,19 +161,14 @@ pub fn build_calendar(year: i32, month: u32) -> (Vec<String>, i32) {
 // ---------- national_currency_id ----------
 /// id национальной валюты (по умолчанию 1).
 pub fn national_currency_id(conn: &Connection) -> i64 {
-    conn.query_row("SELECT id FROM currencies WHERE is_national = 1 LIMIT 1", [], |r| r.get(0))
-        .unwrap_or(1)
+    refs_store::national_currency_id(conn)
 }
 
 // ---------- name_by_id ----------
 /// Название записи справочника по id; `table` — только внутренние имена
 /// таблиц (accounts, categories, destinations, addresses, flags, currencies).
 pub fn name_by_id(conn: &Connection, table: &str, id: i64) -> Option<String> {
-    if id <= 0 {
-        return None;
-    }
-    let sql = format!("SELECT name FROM {} WHERE id = ?1", table);
-    conn.query_row(&sql, params![id], |r| r.get::<_, String>(0)).ok()
+    refs_store::name_by_id(conn, table, id)
 }
 
 // ---------- filter_label ----------
@@ -361,8 +346,7 @@ pub fn cal_date(year: i32, month: u32, idx: i32) -> Option<String> {
 // ---------- find_id_by_name ----------
 /// id записи справочника по имени (первое совпадение) в уже открытом соединении.
 pub fn find_id_by_name(conn: &Connection, table: &str, name: &str) -> Option<i64> {
-    let sql = format!("SELECT id FROM {} WHERE name = ?1 ORDER BY id LIMIT 1", table);
-    conn.query_row(&sql, params![name], |r| r.get(0)).ok()
+    refs_store::find_id_by_name(conn, table, name)
 }
 
 // ---------------------------------------------------------------------------

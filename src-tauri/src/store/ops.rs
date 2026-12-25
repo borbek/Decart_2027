@@ -5,6 +5,7 @@
 //! детализации собираются в [`crate::services::ops`].
 
 use rusqlite::{ params, params_from_iter, Connection, ToSql };
+use crate::db::ExecLogger;
 use crate::helpers::{ date_key_sql, date_to_key };
 use super::StoreResult;
 
@@ -331,6 +332,904 @@ pub fn all_ops_balance(conn: &Connection) -> StoreResult<f64> {
         }
     }
     Ok(total)
+}
+
+// ---------------------------------------------------------------------------
+// Операции: снимки, сохранение, переводы, детализация, метки
+// ---------------------------------------------------------------------------
+
+// ---------- OpClip ----------
+/// Снимок операции для буфера обмена («Вырезать»/«Скопировать»).
+#[derive(Clone, Default)]
+pub struct OpClip {
+    pub date: String,
+    pub account_id: i64,
+    pub category_id: i64,
+    pub destination_id: i64,
+    pub address_id: i64,
+    pub contents: String,
+    pub notes: String,
+    pub sum: f64,
+    pub currency_id: i64,
+    pub is_income: i64,
+    pub flags: Vec<i64>,
+}
+
+// ---------- clip_get ----------
+/// Читает операцию для буфера обмена вместе с её метками.
+pub fn clip_get(conn: &Connection, id: i64) -> Option<OpClip> {
+    let mut c = conn.query_row(
+        "SELECT date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income \
+         FROM operations WHERE id = ?1",
+        params![id],
+        |r| {
+            Ok(OpClip {
+                date: r.get(0)?,
+                account_id: r.get(1)?,
+                category_id: r.get(2)?,
+                destination_id: r.get(3)?,
+                address_id: r.get(4)?,
+                contents: r.get(5)?,
+                notes: r.get(6)?,
+                sum: r.get(7)?,
+                currency_id: r.get(8)?,
+                is_income: r.get(9)?,
+                flags: Vec::new(),
+            })
+        },
+    ).ok()?;
+    c.flags = op_flag_ids(conn, id);
+    Some(c)
+}
+
+// ---------- clip_insert ----------
+/// Вставляет копию операции из буфера обмена с её метками.
+pub fn clip_insert(conn: &Connection, c: &OpClip) -> StoreResult<i64> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_logged(
+        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, op_type) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1,'',0,0,0)",
+        params![
+            c.date, c.account_id, c.category_id, c.destination_id, c.address_id,
+            c.contents, c.notes, c.sum, c.currency_id, c.is_income
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    for f in &c.flags {
+        let _ = tx.execute_logged(
+            "INSERT OR IGNORE INTO operation_flags (operation_id, flag_id) VALUES (?1, ?2)",
+            params![id, f],
+        );
+    }
+    tx.commit()?;
+    Ok(id)
+}
+
+// ---------- delete_op_group ----------
+/// Удаляет все операции группы детализации.
+pub fn delete_op_group(conn: &Connection, group_id: i64) {
+    let _ = conn.execute_logged("DELETE FROM operations WHERE group_id = ?1", params![group_id]);
+}
+
+// ---------- delete_op ----------
+/// Удаляет операцию по id.
+pub fn delete_op(conn: &Connection, id: i64) {
+    let _ = conn.execute_logged("DELETE FROM operations WHERE id = ?1", params![id]);
+}
+
+// ---------- delete_ops ----------
+/// Удаляет две операции (перевод вместе с парной).
+pub fn delete_ops(conn: &Connection, a: i64, b: i64) {
+    let _ = conn.execute_logged("DELETE FROM operations WHERE id IN (?1, ?2)", params![a, b]);
+}
+
+// ---------- op_pair_id ----------
+/// id парной операции перевода (0 — нет пары).
+pub fn op_pair_id(conn: &Connection, id: i64) -> i64 {
+    conn.query_row("SELECT pair_id FROM operations WHERE id = ?1", params![id], |r| r.get(0))
+        .unwrap_or(0)
+}
+
+// ---------- first_account_id ----------
+/// id первого счёта (0 — счетов нет).
+pub fn first_account_id(conn: &Connection) -> i64 {
+    conn.query_row("SELECT id FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap_or(0)
+}
+
+// ---------- other_account_id ----------
+/// id первого счёта, отличного от указанного (0 — другого нет).
+pub fn other_account_id(conn: &Connection, not_id: i64) -> i64 {
+    conn.query_row("SELECT id FROM accounts WHERE id <> ?1 ORDER BY id LIMIT 1", params![not_id], |r| r.get(0))
+        .unwrap_or(0)
+}
+
+// ---------- account_currency_id ----------
+/// Валюта счёта (None — счёта нет).
+pub fn account_currency_id(conn: &Connection, account_id: i64) -> Option<i64> {
+    conn.query_row("SELECT currency_id FROM accounts WHERE id = ?1", params![account_id], |r| r.get(0)).ok()
+}
+
+// ---------- account_currency ----------
+/// Валюта счёта; для отсутствующего счёта — национальная.
+pub fn account_currency(conn: &Connection, account_id: i64) -> i64 {
+    account_currency_id(conn, account_id)
+        .unwrap_or_else(|| crate::store::refs::national_currency_id(conn))
+}
+
+// ---------- first_category_id ----------
+/// id первой категории (0 — категорий нет).
+pub fn first_category_id(conn: &Connection) -> i64 {
+    conn.query_row("SELECT id FROM categories ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap_or(0)
+}
+
+// ---------- OpDraftRow ----------
+/// Поля операции для диалога редактирования.
+#[derive(Default)]
+pub struct OpDraftRow {
+    pub id: i64,
+    pub account_id: i64,
+    pub date: String,
+    pub contents: String,
+    pub notes: String,
+    pub sum: f64,
+    pub currency_id: i64,
+    pub category_id: i64,
+    pub destination_id: i64,
+    pub address_id: i64,
+    pub is_income: i64,
+    pub periodicity: String,
+    pub interval: i64,
+    pub to_account_id: i64,
+}
+
+// ---------- draft_row ----------
+/// Читает строку операции для драфта диалога.
+pub fn draft_row(conn: &Connection, id: i64) -> Option<OpDraftRow> {
+    conn.query_row(
+        "SELECT id, account_id, date, contents, notes, sum, currency_id, category_id, destination_id, address_id, is_income, is_confirmed, periodicity, interval, to_account_id FROM operations WHERE id = ?1",
+        params![id],
+        |r| {
+            Ok(OpDraftRow {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                date: r.get(2)?,
+                contents: r.get(3)?,
+                notes: r.get(4)?,
+                sum: r.get(5)?,
+                currency_id: r.get(6)?,
+                category_id: r.get(7)?,
+                destination_id: r.get(8)?,
+                address_id: r.get(9)?,
+                is_income: r.get(10)?,
+                periodicity: r.get(12)?,
+                interval: r.get(13)?,
+                to_account_id: r.get(14)?,
+            })
+        },
+    )
+    .ok()
+}
+
+// ---------- pair_sum ----------
+/// Сумма парной операции перевода (для восстановления курса).
+pub fn pair_sum(conn: &Connection, id: i64) -> Option<f64> {
+    conn.query_row("SELECT sum FROM operations WHERE pair_id = ?1 LIMIT 1", params![id], |r| r.get(0)).ok()
+}
+
+// ---------- save_rate ----------
+/// Записывает курс перевода в таблицу rates, если одна из валют национальная.
+pub fn save_rate(conn: &Connection, date: &str, cur_from: i64, cur_to: i64, sum: f64, target_sum: f64) {
+    let national = crate::store::refs::national_currency_id(conn);
+    let (cur, amount) = if cur_from == national && cur_to != national {
+        (cur_to, sum / target_sum)
+    } else if cur_to == national && cur_from != national {
+        (cur_from, target_sum / sum)
+    } else {
+        return;
+    };
+    if amount <= 0.0 {
+        return;
+    }
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM rates WHERE currency_id = ?1 AND date = ?2 LIMIT 1",
+            params![cur, date],
+            |r| r.get(0),
+        )
+        .ok();
+    match existing {
+        Some(id) => {
+            let _ = conn.execute_logged("UPDATE rates SET amount = ?1, nominal = 1 WHERE id = ?2", params![amount, id]);
+        }
+        None => {
+            let _ = conn.execute_logged(
+                "INSERT INTO rates (date, currency_id, amount, nominal) VALUES (?1, ?2, ?3, 1)",
+                params![date, cur, amount],
+            );
+        }
+    }
+}
+
+// ---------- round2 ----------
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+// ---------- create_transfer_pair ----------
+/// Создаёт две связанные операции перевода: расход на счёте-источнике и
+/// приход на счёте-получателе. replace_id — операция, которую заменяем
+/// (правка перевода): её пара тоже удаляется.
+#[allow(clippy::too_many_arguments)]
+pub fn create_transfer_pair(
+    conn: &Connection,
+    date: &str,
+    from: i64,
+    to: i64,
+    sum: f64,
+    rate: f64,
+    category_id: i64,
+    destination_id: i64,
+    address_id: i64,
+    contents: &str,
+    notes: &str,
+    flags: &[i64],
+    replace_id: i64,
+) -> Result<(i64, i64), String> {
+    if from <= 0 || to <= 0 {
+        return Err("Выберите счёт-источник и счёт-получатель.".into());
+    }
+    if from == to {
+        return Err("Счёт-источник и счёт-получатель совпадают.".into());
+    }
+    if sum <= 0.0 {
+        return Err("Сумма перевода должна быть больше нуля.".into());
+    }
+    let cur_from = account_currency(conn, from);
+    let cur_to = account_currency(conn, to);
+    let rate = if rate > 0.0 { rate } else { 1.0 };
+    let target_sum = if cur_from == cur_to { sum } else { round2(sum * rate) };
+
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if replace_id > 0 {
+        let pair = op_pair_id(&tx, replace_id);
+        delete_op(&tx, replace_id);
+        if pair > 0 {
+            delete_op(&tx, pair);
+        }
+    }
+    let src_cat = if category_id > 0 { category_id } else { blank_category_id(&tx) };
+    // Для перевода со счета приходная сторона получает категорию "Приход со счета".
+    let src_cat_name = category_name(&tx, src_cat);
+    let dst_cat = if src_cat_name == "Перевод со счета" {
+        category_id_by_name(&tx, "Приход со счета").unwrap_or(src_cat)
+    } else {
+        src_cat
+    };
+    let text = if contents.trim().is_empty() { "Перевод" } else { contents };
+
+    let _ = tx.execute_logged(
+        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, \
+            is_income, is_confirmed, periodicity, interval, group_id, to_account_id, op_type) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,1,'',0,0,?10,0)",
+        params![date, from, src_cat, destination_id, address_id, text, notes, sum, cur_from, to],
+    );
+    let src_id = tx.last_insert_rowid();
+    let _ = tx.execute_logged(
+        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, \
+            is_income, is_confirmed, periodicity, interval, group_id, to_account_id, pair_id, op_type) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1,1,'',0,0,?10,?11,0)",
+        params![date, to, dst_cat, destination_id, address_id, text, notes, target_sum, cur_to, from, src_id],
+    );
+    let dst_id = tx.last_insert_rowid();
+    let _ = tx.execute_logged("UPDATE operations SET pair_id = ?1 WHERE id = ?2", params![dst_id, src_id]);
+    for k in flags {
+        for op in [src_id, dst_id] {
+            let _ = tx.execute_logged(
+                "INSERT OR IGNORE INTO operation_flags (operation_id, flag_id) VALUES (?1, ?2)",
+                params![op, k],
+            );
+        }
+    }
+    save_rate(&tx, date, cur_from, cur_to, sum, target_sum);
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((src_id, dst_id))
+}
+
+// ---------- OpSaveRow ----------
+/// Поля операции при сохранении из диалога.
+pub struct OpSaveRow {
+    pub date: String,
+    pub account_id: i64,
+    pub category_id: i64,
+    pub destination_id: i64,
+    pub address_id: i64,
+    pub contents: String,
+    pub notes: String,
+    pub sum: f64,
+    pub currency_id: i64,
+    pub is_income: bool,
+    pub periodicity: String,
+    pub interval: i64,
+    pub flags: Vec<i64>,
+}
+
+// ---------- save_op_row ----------
+/// Сохраняет операцию (id=0 — вставка, иначе обновление) вместе с метками.
+/// Возвращает id новой операции или 0 при обновлении.
+pub fn save_op_row(conn: &Connection, id: i64, r: &OpSaveRow) -> StoreResult<i64> {
+    let tx = conn.unchecked_transaction()?;
+    let result_id;
+    if id == 0 {
+        tx.execute_logged(
+            "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, op_type) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![
+                r.date, r.account_id, r.category_id, r.destination_id, r.address_id,
+                r.contents, r.notes, r.sum, r.currency_id, r.is_income as i64, 1,
+                r.periodicity, r.interval, 0
+            ],
+        )?;
+        result_id = tx.last_insert_rowid();
+        for k in &r.flags {
+            let _ = tx.execute_logged("INSERT INTO operation_flags (operation_id, flag_id) VALUES (?1,?2)", params![result_id, k]);
+        }
+    } else {
+        tx.execute_logged(
+            "UPDATE operations SET date=?1, account_id=?2, category_id=?3, destination_id=?4, address_id=?5, contents=?6, notes=?7, sum=?8, currency_id=?9, is_income=?10, periodicity=?11, interval=?12 WHERE id=?13",
+            params![
+                r.date, r.account_id, r.category_id, r.destination_id, r.address_id,
+                r.contents, r.notes, r.sum, r.currency_id, r.is_income as i64,
+                r.periodicity, r.interval, id
+            ],
+        )?;
+        let _ = tx.execute_logged("DELETE FROM operation_flags WHERE operation_id = ?1", params![id]);
+        for k in &r.flags {
+            let _ = tx.execute_logged("INSERT INTO operation_flags (operation_id, flag_id) VALUES (?1,?2)", params![id, k]);
+        }
+        result_id = 0;
+    }
+    tx.commit()?;
+    Ok(result_id)
+}
+
+// ---------- op_flag_ids ----------
+/// id меток операции.
+pub fn op_flag_ids(conn: &Connection, op_id: i64) -> Vec<i64> {
+    let Ok(mut st) = conn.prepare("SELECT flag_id FROM operation_flags WHERE operation_id = ?1") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map(params![op_id], |r| r.get::<_, i64>(0)) else {
+        return Vec::new();
+    };
+    rows.flatten().collect()
+}
+
+// ---------- replace_op_flags ----------
+/// Заменяет набор меток операции в одной транзакции.
+pub fn replace_op_flags(conn: &Connection, op_id: i64, keys: &[i64]) {
+    if let Ok(tx) = conn.unchecked_transaction() {
+        let _ = tx.execute_logged("DELETE FROM operation_flags WHERE operation_id = ?1", params![op_id]);
+        for k in keys {
+            let _ = tx.execute_logged(
+                "INSERT INTO operation_flags (operation_id, flag_id) VALUES (?1,?2)",
+                params![op_id, k],
+            );
+        }
+        let _ = tx.commit();
+    }
+}
+
+// ---------- head_first_member ----------
+/// id первой операции группы детализации.
+pub fn head_first_member(conn: &Connection, group_id: i64) -> Option<i64> {
+    conn.query_row(
+        "SELECT id FROM operations WHERE group_id = ?1 ORDER BY id LIMIT 1",
+        params![group_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .ok()
+}
+
+// ---------- OpPropsRow ----------
+/// Данные окна «Свойства операции».
+#[derive(Default)]
+pub struct OpPropsRow {
+    pub date: String,
+    pub category: String,
+    pub address: String,
+    pub destination: String,
+    pub periodicity: String,
+    pub interval: i64,
+    pub seq_flag_id: i64,
+    pub seq_end: i64,
+}
+
+// ---------- op_props_row ----------
+/// Читает данные свойств операции (подписи, периодичность, последовательность).
+pub fn op_props_row(conn: &Connection, id: i64) -> Option<OpPropsRow> {
+    let (date, category, address, destination) = conn
+        .query_row(
+            "SELECT o.date, COALESCE(c.name,''), COALESCE(ad.name,''), COALESCE(d.name,'') \
+             FROM operations o \
+             LEFT JOIN categories c ON c.id = o.category_id \
+             LEFT JOIN addresses ad ON ad.id = o.address_id \
+             LEFT JOIN destinations d ON d.id = o.destination_id WHERE o.id = ?1",
+            params![id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+        )
+        .ok()?;
+    let (periodicity, interval, seq_flag_id, seq_end) = conn
+        .query_row(
+            "SELECT periodicity, interval, seq_flag_id, seq_end FROM operations WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+        )
+        .unwrap_or_default();
+    Some(OpPropsRow { date, category, address, destination, periodicity, interval, seq_flag_id, seq_end })
+}
+
+// ---------- save_op_props ----------
+/// Сохраняет свойства операции: периодичность и метки одной транзакцией.
+pub fn save_op_props(conn: &Connection, id: i64, periodicity: &str, interval: i64, seq_flag: i64, seq_end: i64, keys: &[i64]) {
+    if let Ok(tx) = conn.unchecked_transaction() {
+        let _ = tx.execute_logged("DELETE FROM operation_flags WHERE operation_id = ?1", params![id]);
+        for k in keys {
+            let _ = tx.execute_logged(
+                "INSERT INTO operation_flags (operation_id, flag_id) VALUES (?1,?2)",
+                params![id, k],
+            );
+        }
+        let _ = tx.execute_logged(
+            "UPDATE operations SET periodicity = ?1, interval = ?2, seq_flag_id = ?3, seq_end = ?4 WHERE id = ?5",
+            params![periodicity, interval, seq_flag, seq_end, id],
+        );
+        let _ = tx.commit();
+    }
+}
+
+// ---------- category_id_by_name ----------
+/// id категории по имени.
+pub fn category_id_by_name(conn: &Connection, name: &str) -> Option<i64> {
+    conn.query_row("SELECT id FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| r.get(0)).ok()
+}
+
+// ---------- category_name ----------
+/// Название категории по id (пустая строка, если не найдена).
+pub fn category_name(conn: &Connection, id: i64) -> String {
+    conn.query_row("SELECT name FROM categories WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default()
+}
+
+// ---------- op_category_name ----------
+/// Название категории операции.
+pub fn op_category_name(conn: &Connection, id: i64) -> String {
+    conn.query_row(
+        "SELECT COALESCE(c.name, '') FROM operations o LEFT JOIN categories c ON c.id = o.category_id WHERE o.id = ?1",
+        params![id],
+        |r| r.get(0),
+    )
+    .unwrap_or_default()
+}
+
+// ---------- blank_category_id ----------
+/// Служебная пустая категория: у операции обязателен внешний ключ на
+/// категорию, а в таблице новая строка должна выглядеть пустой.
+pub fn blank_category_id(conn: &Connection) -> i64 {
+    if let Ok(id) = conn.query_row("SELECT id FROM categories WHERE name = '' LIMIT 1", [], |r| r.get::<_, i64>(0)) {
+        return id;
+    }
+    let _ = conn.execute_logged(
+        "INSERT INTO categories (name, parent_id, direction) VALUES ('', 0, 0)",
+        [],
+    );
+    conn.last_insert_rowid()
+}
+
+// ---------- op_group_id ----------
+/// group_id операции (0 — не в группе).
+pub fn op_group_id(conn: &Connection, id: i64) -> i64 {
+    conn.query_row("SELECT group_id FROM operations WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or(0)
+}
+
+// ---------- next_group_id ----------
+/// Следующий свободный group_id.
+pub fn next_group_id(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COALESCE(MAX(group_id),0)+1 FROM operations", [], |r| r.get(0)).unwrap_or(1)
+}
+
+// ---------- detail_op ----------
+/// Делит сумму операции пополам и создаёт вторую операцию группы
+/// (с копией меток). Возвращает true, если операция детализирована.
+pub fn detail_op(conn: &Connection, id: i64, new_g: i64) -> StoreResult<()> {
+    let row = conn.query_row(
+        "SELECT date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval \
+         FROM operations WHERE id = ?1",
+        params![id],
+        |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, f64>(7)?,
+            r.get::<_, i64>(8)?, r.get::<_, i64>(9)?, r.get::<_, i64>(10)?, r.get::<_, String>(11)?,
+            r.get::<_, i64>(12)?,
+        )),
+    )?;
+    let (date, acc, cat, dest, addr, contents, notes, sum, cur, inc, conf, per, inter) = row;
+    let half = sum / 2.0;
+    let rest = sum - half;
+    let tx = conn.unchecked_transaction()?;
+    let _ = tx.execute_logged("UPDATE operations SET group_id = ?1, sum = ?2 WHERE id = ?3", params![new_g, half, id]);
+    let _ = tx.execute(
+        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, op_type) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,0)",
+        params![date, acc, cat, dest, addr, contents, notes, rest, cur, inc, conf, per, inter, new_g],
+    );
+    let new_id = tx.last_insert_rowid();
+    let _ = tx.execute_logged(
+        "INSERT INTO operation_flags (operation_id, flag_id) SELECT ?1, flag_id FROM operation_flags WHERE operation_id = ?2",
+        params![new_id, id],
+    );
+    tx.commit()?;
+    Ok(())
+}
+
+// ---------- group_debt_rows ----------
+/// Число долговых операций в группе (такую детализацию удалять нельзя).
+pub fn group_debt_rows(conn: &Connection, g: i64) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM operations o LEFT JOIN categories c ON c.id = o.category_id \
+         WHERE o.group_id = ?1 AND c.name IN ('Долг', 'Ссуда', 'Возврат долга', 'Возврат ссуды', \
+         'Начисление % (расход)', 'Начисление % (доход)')",
+        params![g],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+// ---------- group_rows ----------
+/// Операции группы (id, сумма) по порядку.
+pub fn group_rows(conn: &Connection, g: i64) -> Vec<(i64, f64)> {
+    let Ok(mut st) = conn.prepare("SELECT id, sum FROM operations WHERE group_id = ?1 ORDER BY id") else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map(params![g], |r| Ok((r.get(0)?, r.get(1)?))) else {
+        return Vec::new();
+    };
+    rows.collect::<Result<_, _>>().unwrap_or_default()
+}
+
+// ---------- undetail_group ----------
+/// Сворачивает группу: возвращает сумму голове и удаляет остальные операции.
+pub fn undetail_group(conn: &Connection, g: i64, head: i64, total: f64) {
+    if let Ok(tx) = conn.unchecked_transaction() {
+        let _ = tx.execute_logged(
+            "UPDATE operations SET sum = ?1, group_id = 0 WHERE id = ?2",
+            params![total, head],
+        );
+        let _ = tx.execute_logged(
+            "DELETE FROM operations WHERE group_id = ?1 AND id != ?2",
+            params![g, head],
+        );
+        let _ = tx.commit();
+    }
+}
+
+// ---------- OpDetailRow ----------
+/// Данные головной операции, нужные для добавления детали/возврата.
+pub type OpDetailRow = (i64, i64, String, i64, i64, i64, i64, i64);
+
+const DETAIL_SELECT: &str =
+    "SELECT id, group_id, date, account_id, currency_id, is_confirmed, category_id, debt_id FROM operations";
+
+fn map_detail_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OpDetailRow> {
+    Ok((
+        r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+        r.get(5)?, r.get(6)?, r.get(7)?,
+    ))
+}
+
+// ---------- find_detail_row ----------
+/// Ищет строку по `group_id = key`, а при отсутствии — по `id = key`.
+pub fn find_detail_row(conn: &Connection, key: i64) -> StoreResult<OpDetailRow> {
+    conn.query_row(&format!("{DETAIL_SELECT} WHERE group_id = ?1 ORDER BY id LIMIT 1"), params![key], map_detail_row)
+        .or_else(|_| conn.query_row(&format!("{DETAIL_SELECT} WHERE id = ?1"), params![key], map_detail_row))
+}
+
+// ---------- detail_row_by_id ----------
+/// Строка головной операции по её id.
+pub fn detail_row_by_id(conn: &Connection, id: i64) -> Option<OpDetailRow> {
+    conn.query_row(&format!("{DETAIL_SELECT} WHERE id = ?1"), params![id], map_detail_row).ok()
+}
+
+// ---------- find_return_category ----------
+/// id и признак прихода категории возврата по имени.
+pub fn find_return_category(conn: &Connection, name: &str) -> Option<(i64, bool)> {
+    conn.query_row("SELECT id, direction FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? == 0))
+    })
+    .ok()
+}
+
+// ---------- insert_detail_child ----------
+/// Создаёт операцию-деталь (сумма 0) в группе головной строки.
+/// Для «Долга»/«Ссуды» категория меняется на «Возврат долга»/«Возврат
+/// ссуды», знак — на противоположный; возврат привязывается к `debt_id`.
+/// Если `force_today`, дата — сегодня (для возвратов), иначе — дата головы.
+/// Возвращает ключ группы, id новой операции и имя возврата (если было), либо None.
+pub fn insert_detail_child(conn: &Connection, row: OpDetailRow, force_today: bool) -> Option<(i64, i64, Option<String>)> {
+    let (op_id, op_group, date, acc, cur, conf, cat, debt_id) = row;
+    let cat_name = category_name(conn, cat);
+    let ret_name = match cat_name.as_str() {
+        "Долг" => Some("Возврат долга"),
+        "Ссуда" => Some("Возврат ссуды"),
+        _ => None,
+    };
+    let date = if force_today { crate::helpers::today_rus() } else { date };
+    let (child_cat, child_income) = match ret_name {
+        Some(name) => match find_return_category(conn, name) {
+            Some(v) => v,
+            None => {
+                crate::store::debts::ensure_categories(conn);
+                find_return_category(conn, name).unwrap_or((cat, false))
+            }
+        },
+        None => (cat, false),
+    };
+    // Долг/ссуда без группы: заводим группу с ключом = id головной строки и
+    // переносим в неё все операции этого долга, чтобы возвраты были видны под ним.
+    let g = if op_group > 0 {
+        op_group
+    } else if ret_name.is_some() {
+        let _ = conn.execute_logged("UPDATE operations SET group_id = ?1 WHERE id = ?1", params![op_id]);
+        if debt_id > 0 {
+            let _ = conn.execute_logged(
+                "UPDATE operations SET group_id = ?1 WHERE debt_id = ?2",
+                params![op_id, debt_id],
+            );
+        }
+        op_id
+    } else {
+        0
+    };
+    if g <= 0 {
+        return None;
+    }
+    let debt_role = if debt_id > 0 && ret_name.is_some() { 1 } else { 0 };
+    let mut new_id = 0;
+    if let Ok(tx) = conn.unchecked_transaction() {
+        let _ = tx.execute_logged(
+            "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, debt_id, debt_role, op_type) \
+             VALUES (?1,?2,?3,0,0,'','',0,?4,?7,?5,'',0,?6,?8,?9,0)",
+            params![date, acc, child_cat, cur, conf, g, child_income, debt_id, debt_role],
+        );
+        new_id = tx.last_insert_rowid();
+        let _ = tx.commit();
+    }
+    if new_id <= 0 {
+        return None;
+    }
+    Some((g, new_id, ret_name.map(|s| s.to_string())))
+}
+
+// ---------- set_op_category_income ----------
+/// Меняет категорию и направление операции (новая строка на закладке долгов).
+pub fn set_op_category_income(conn: &Connection, id: i64, cat: i64, is_income: bool) {
+    let _ = conn.execute_logged(
+        "UPDATE operations SET category_id = ?1, is_income = ?2 WHERE id = ?3",
+        params![cat, is_income, id],
+    );
+}
+
+// ---------- create_blank_op ----------
+/// Добавляет пустую операцию на счёт (дата — сегодня, остальное пусто).
+/// Возвращает id новой строки или 0, если вставить не удалось.
+pub fn create_blank_op(conn: &Connection, account_id: i64) -> i64 {
+    let category_id = blank_category_id(conn);
+    if category_id <= 0 {
+        return 0;
+    }
+    let currency_id = account_currency(conn, account_id);
+    let Ok(tx) = conn.unchecked_transaction() else { return 0 };
+    let _ = tx.execute_logged(
+        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, op_type) \
+         VALUES (?1,?2,?3,0,0,'','',0,?4,0,1,'',0,0,0)",
+        params![crate::helpers::today_rus(), account_id, category_id, currency_id],
+    );
+    let id = tx.last_insert_rowid();
+    let _ = tx.commit();
+    id
+}
+
+// ---------- op_periodicity ----------
+/// Периодичность операции (пустая строка — не периодическая).
+pub fn op_periodicity(conn: &Connection, id: i64) -> String {
+    conn.query_row("SELECT periodicity FROM operations WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or_default()
+}
+
+// ---------- clear_op_periodicity ----------
+/// Снимает периодичность и признак последовательности.
+pub fn clear_op_periodicity(conn: &Connection, id: i64) {
+    let _ = conn.execute_logged(
+        "UPDATE operations SET periodicity = '', interval = 0, seq_flag_id = 0, seq_end = 0 WHERE id = ?1",
+        params![id],
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Инлайн-правка ячеек таблицы операций
+// ---------------------------------------------------------------------------
+
+// ---------- op_category_display ----------
+/// Отображаемое имя категории операции.
+pub fn op_category_display(conn: &Connection, id: i64) -> String {
+    conn.query_row(
+        "SELECT c.name FROM operations o LEFT JOIN categories c ON c.id = o.category_id WHERE o.id = ?1",
+        params![id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+// ---------- set_op_date ----------
+/// Меняет дату операции.
+pub fn set_op_date(conn: &Connection, id: i64, date: &str) {
+    let _ = conn.execute_logged("UPDATE operations SET date = ?1 WHERE id = ?2", params![date, id]);
+}
+
+// ---------- set_op_contents ----------
+/// Меняет содержание операции.
+pub fn set_op_contents(conn: &Connection, id: i64, contents: &str) {
+    let _ = conn.execute_logged("UPDATE operations SET contents = ?1 WHERE id = ?2", params![contents, id]);
+}
+
+// ---------- set_op_notes ----------
+/// Меняет примечание операции.
+pub fn set_op_notes(conn: &Connection, id: i64, notes: &str) {
+    let _ = conn.execute_logged("UPDATE operations SET notes = ?1 WHERE id = ?2", params![notes, id]);
+}
+
+// ---------- set_op_sum_income ----------
+/// Меняет сумму и направление операции.
+pub fn set_op_sum_income(conn: &Connection, id: i64, sum: f64, is_income: bool) {
+    let _ = conn.execute_logged(
+        "UPDATE operations SET sum = ?1, is_income = ?2 WHERE id = ?3",
+        params![sum, is_income, id],
+    );
+}
+
+// ---------- set_op_ref_field ----------
+/// Меняет ссылочное поле операции (только известные колонки).
+pub fn set_op_ref_field(conn: &Connection, id: i64, field: &str, value: i64) {
+    let field = match field {
+        "category_id" | "destination_id" | "address_id" | "to_account_id" => field,
+        _ => return,
+    };
+    let sql = format!("UPDATE operations SET {} = ?1 WHERE id = ?2", field);
+    let _ = conn.execute_logged(&sql, params![value, id]);
+}
+
+// ---------- set_op_category_field ----------
+/// Ставит категорию одной операции.
+pub fn set_op_category(conn: &Connection, id: i64, category_id: i64) {
+    set_op_ref_field(conn, id, "category_id", category_id);
+}
+
+// ---------- set_op_category_pair ----------
+/// Ставит категорию двум операциям перевода.
+pub fn set_op_category_pair(conn: &Connection, a: i64, b: i64, category_id: i64) {
+    let _ = conn.execute_logged(
+        "UPDATE operations SET category_id = ?1 WHERE id IN (?2, ?3)",
+        params![category_id, a, b],
+    );
+}
+
+// ---------- op_pair_info ----------
+/// (pair_id, to_account_id) операции.
+pub fn op_pair_info(conn: &Connection, id: i64) -> (i64, i64) {
+    conn.query_row("SELECT pair_id, to_account_id FROM operations WHERE id = ?1", params![id], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })
+    .unwrap_or((0, 0))
+}
+
+// ---------- op_account_pair ----------
+/// (account_id, pair_id) операции.
+pub fn op_account_pair(conn: &Connection, id: i64) -> (i64, i64) {
+    conn.query_row("SELECT account_id, pair_id FROM operations WHERE id = ?1", params![id], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })
+    .unwrap_or((0, 0))
+}
+
+// ---------- op_address_name ----------
+/// Название адресата операции (пустая строка, если не задан).
+pub fn op_address_name(conn: &Connection, id: i64) -> String {
+    conn.query_row(
+        "SELECT ad.name FROM operations o LEFT JOIN addresses ad ON ad.id = o.address_id WHERE o.id = ?1",
+        params![id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+// ---------- op_to_account_id ----------
+/// Счёт-получатель перевода у операции (0 — не перевод).
+pub fn op_to_account_id(conn: &Connection, id: i64) -> i64 {
+    conn.query_row("SELECT to_account_id FROM operations WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or(0)
+}
+
+// ---------- transfer_source_row ----------
+/// Поля операции для создания парной стороны перевода.
+pub struct TransferRow {
+    pub id: i64,
+    pub date: String,
+    pub account_id: i64,
+    pub currency_id: i64,
+    pub category_id: i64,
+    pub contents: String,
+    pub notes: String,
+    pub sum: f64,
+}
+
+// ---------- transfer_source_row ----------
+/// Читает операцию как источник перевода.
+pub fn transfer_source_row(conn: &Connection, op_id: i64) -> Option<TransferRow> {
+    conn.query_row(
+        "SELECT id, date, account_id, currency_id, category_id, contents, notes, sum, is_income FROM operations WHERE id = ?1",
+        params![op_id],
+        |r| Ok(TransferRow {
+            id: r.get(0)?,
+            date: r.get(1)?,
+            account_id: r.get(2)?,
+            currency_id: r.get(3)?,
+            category_id: r.get(4)?,
+            contents: r.get(5)?,
+            notes: r.get(6)?,
+            sum: r.get(7)?,
+        }),
+    )
+    .ok()
+}
+
+// ---------- mark_transfer_source ----------
+/// Делает операцию расходной стороной перевода на счёт `to`.
+pub fn mark_transfer_source(conn: &Connection, id: i64, to: i64) {
+    let _ = conn.execute_logged(
+        "UPDATE operations SET is_income = 0, to_account_id = ?1, pair_id = 0 WHERE id = ?2",
+        params![to, id],
+    );
+}
+
+// ---------- insert_transfer_income ----------
+/// Вставляет приходную сторону перевода. Возвращает id новой операции.
+pub fn insert_transfer_income(
+    conn: &Connection,
+    row: &TransferRow,
+    to: i64,
+    dst_cat: i64,
+) -> i64 {
+    let _ = conn.execute_logged(
+        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, to_account_id, pair_id, op_type) \
+         VALUES (?1,?2,?3,0,0,?4,?5,?6,?7,1,1,'',0,0,?8,?9,0)",
+        params![row.date, to, dst_cat, row.contents, row.notes, row.sum, row.currency_id, row.account_id, row.id],
+    );
+    conn.last_insert_rowid()
+}
+
+// ---------- set_op_pair_id ----------
+/// Проставляет pair_id одной операции.
+pub fn set_op_pair_id(conn: &Connection, id: i64, pair_id: i64) {
+    let _ = conn.execute_logged("UPDATE operations SET pair_id = ?1 WHERE id = ?2", params![pair_id, id]);
+}
+
+// ---------- set_transfer_partner ----------
+/// Обновляет счёт-получатель у парной операции перевода.
+pub fn set_transfer_partner(conn: &Connection, pair_id: i64, to: i64, from: i64) {
+    let _ = conn.execute_logged(
+        "UPDATE operations SET account_id = ?1, to_account_id = ?2 WHERE id = ?3",
+        params![to, from, pair_id],
+    );
 }
 
 #[cfg(test)]

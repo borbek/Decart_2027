@@ -4,64 +4,15 @@
 //! возврат — расход. Ссуда (`kind = 1`) — деньги дали: выдача это расход,
 //! возврат — приход. Каждая запись связана с операциями через
 //! `operations.debt_id`, а `debt_role` различает выдачу (0), возврат (1) и
-//! начисленные проценты (2).
+//! начисленные проценты (2). SQL — в [`crate::store::debts`].
 
-use chrono::NaiveDate;
-use rusqlite::{params, Connection};
-use crate::db::ExecLogger;
-use crate::helpers::{date_to_key, date_to_rus, parse_date_rus, today_rus};
+use rusqlite::Connection;
+use crate::helpers::{date_to_key, today_rus};
+use crate::store::debts as store;
 
-pub const KIND_DEBT: i64 = 0;
-pub const KIND_LOAN: i64 = 1;
-
-// ---------- Debt ----------
-/// Долг/ссуда с рассчитанным состоянием.
-#[derive(Clone)]
-pub struct Debt {
-    pub id: i64,
-    pub kind: i64,
-    pub name: String,
-    pub address_id: i64,
-    pub account_id: i64,
-    pub currency_id: i64,
-    pub sum: f64,
-    pub date_from: String,
-    pub date_to: String,
-    pub rate: f64,
-    pub rate_period: i64,
-    pub warn: bool,
-    pub warn_days: i64,
-    pub closed: bool,
-    pub notes: String,
-    pub last_interest: String,
-    pub paid: f64,
-    pub interest_total: f64,
-    pub remaining: f64,
-}
-
-// ---------- DebtSpec ----------
-/// Данные формы долга/ссуды.
-#[derive(Clone, Default)]
-pub struct DebtSpec {
-    pub id: i64,
-    pub kind: i64,
-    pub name: String,
-    pub address_id: i64,
-    pub account_id: i64,
-    pub currency_id: i64,
-    pub sum: f64,
-    pub date_from: String,
-    pub date_to: String,
-    pub rate: f64,
-    pub rate_period: i64,
-    pub warn: bool,
-    pub warn_days: i64,
-    pub notes: String,
-}
-
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
+pub use crate::store::debts::{
+    Debt, DebtSpec, KIND_DEBT, KIND_LOAN, ensure_categories, get, list, to_date,
+};
 
 // ---------- rate_multiplier ----------
 /// Сколько раз ставка укладывается в год (для «% в месяц» — 12).
@@ -75,147 +26,13 @@ fn rate_multiplier(rate_period: i64) -> f64 {
     }
 }
 
-// ---------- days_between ----------
-fn days_between(from: &str, to: &str) -> i64 {
-    let Some((y1, m1, d1)) = parse_date_rus(from) else { return 0 };
-    let Some((y2, m2, d2)) = parse_date_rus(to) else { return 0 };
-    let (Some(a), Some(b)) = (
-        NaiveDate::from_ymd_opt(y1, m1, d1),
-        NaiveDate::from_ymd_opt(y2, m2, d2),
-    ) else {
-        return 0;
-    };
-    (b - a).num_days().max(0)
-}
-
-// ---------- category ----------
-/// Системная категория по виду долга и роли операции.
-fn category(conn: &Connection, kind: i64, role: i64) -> i64 {
-    let (name, direction) = match (kind, role) {
-        (KIND_LOAN, 0) => ("Ссуда", 1),
-        (KIND_LOAN, 1) => ("Возврат ссуды", 0),
-        (KIND_LOAN, _) => ("Начисление % (доход)", 0),
-        (_, 1) => ("Возврат долга", 1),
-        (_, 2) => ("Начисление % (расход)", 1),
-        _ => ("Долг", 0),
-    };
-    if let Ok(id) = conn.query_row("SELECT id FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| r.get(0)) {
-        return id;
-    }
-    let _ = conn.execute_logged(
-        "INSERT INTO categories (name, parent_id, direction) VALUES (?1, 0, ?2)",
-        params![name, direction],
-    );
-    conn.last_insert_rowid()
-}
-
-// ---------- address_name ----------
-fn address_name(conn: &Connection, id: i64) -> String {
-    if id <= 0 {
-        return String::new();
-    }
-    conn.query_row("SELECT name FROM addresses WHERE id = ?1", params![id], |r| r.get::<_, String>(0))
-        .unwrap_or_default()
-}
-
-// ---------- ensure_categories ----------
-/// Создаёт системные категории долгов и ссуд (если их ещё нет).
-pub fn ensure_categories(conn: &Connection) {
-    for (kind, role) in [
-        (KIND_DEBT, 0), (KIND_DEBT, 1), (KIND_DEBT, 2),
-        (KIND_LOAN, 0), (KIND_LOAN, 1), (KIND_LOAN, 2),
-    ] {
-        let _ = category(conn, kind, role);
-    }
-}
-
-// ---------- paid_sum ----------
-/// Сумма возвратов по долгу.
-fn paid_sum(conn: &Connection, id: i64) -> f64 {
-    conn.query_row(
-        "SELECT COALESCE(SUM(sum),0) FROM operations WHERE debt_id = ?1 AND debt_role = 1",
-        params![id],
-        |r| r.get(0),
-    )
-    .unwrap_or(0.0)
-}
-
-// ---------- interest_sum ----------
-/// Сумма начисленных процентов по долгу.
-fn interest_sum(conn: &Connection, id: i64) -> f64 {
-    conn.query_row(
-        "SELECT COALESCE(SUM(sum),0) FROM operations WHERE debt_id = ?1 AND debt_role = 2",
-        params![id],
-        |r| r.get(0),
-    )
-    .unwrap_or(0.0)
-}
-
-// ---------- row_to_debt ----------
-fn row_to_debt(conn: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Debt> {
-    let id: i64 = r.get(0)?;
-    let sum: f64 = r.get(6)?;
-    let paid = paid_sum(conn, id);
-    Ok(Debt {
-        id,
-        kind: r.get(1)?,
-        name: r.get(2)?,
-        address_id: r.get(3)?,
-        account_id: r.get(4)?,
-        currency_id: r.get(5)?,
-        sum,
-        date_from: r.get(7)?,
-        date_to: r.get(8)?,
-        rate: r.get(9)?,
-        rate_period: r.get(10)?,
-        warn: r.get::<_, i64>(11)? != 0,
-        warn_days: r.get(12)?,
-        closed: r.get::<_, i64>(13)? != 0,
-        notes: r.get(14)?,
-        last_interest: r.get(15)?,
-        paid,
-        interest_total: interest_sum(conn, id),
-        remaining: round2((sum - paid).max(0.0)),
-    })
-}
-
-// ---------- list ----------
-/// Все долги и ссуды: открытые сверху, затем закрытые.
-pub fn list(conn: &Connection) -> Vec<Debt> {
-    let Ok(mut st) = conn.prepare(
-        "SELECT id, kind, name, address_id, account_id, currency_id, sum, date_from, date_to, \
-                rate, rate_period, warn, warn_days, closed, notes, last_interest \
-         FROM debts ORDER BY closed, date_to, name",
-    ) else {
-        return Vec::new();
-    };
-    let rows = st.query_map([], |r| row_to_debt(conn, r));
-    match rows {
-        Ok(iter) => iter.flatten().collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
-// ---------- get ----------
-/// Один долг по id.
-pub fn get(conn: &Connection, id: i64) -> Option<Debt> {
-    conn.query_row(
-        "SELECT id, kind, name, address_id, account_id, currency_id, sum, date_from, date_to, \
-                rate, rate_period, warn, warn_days, closed, notes, last_interest \
-         FROM debts WHERE id = ?1",
-        params![id],
-        |r| row_to_debt(conn, r),
-    )
-    .ok()
-}
-
 // ---------- save ----------
 /// Создаёт долг/ссуду или обновляет её описание. При создании сразу пишется
 /// операция выдачи: приход для долга, расход для ссуды.
 pub fn save(conn: &Connection, spec: &DebtSpec) -> Result<i64, String> {
     let kind = if spec.kind == KIND_LOAN { KIND_LOAN } else { KIND_DEBT };
     let name = if spec.name.trim().is_empty() {
-        let who = address_name(conn, spec.address_id);
+        let who = store::address_name(conn, spec.address_id);
         if who.is_empty() {
             if kind == KIND_LOAN { "Ссуда".to_string() } else { "Долг".to_string() }
         } else {
@@ -228,14 +45,7 @@ pub fn save(conn: &Connection, spec: &DebtSpec) -> Result<i64, String> {
     let warn_days = if spec.warn_days > 0 { spec.warn_days } else { 7 };
 
     if spec.id > 0 {
-        let _ = conn.execute_logged(
-            "UPDATE debts SET name=?1, address_id=?2, date_to=?3, rate=?4, rate_period=?5, \
-                warn=?6, warn_days=?7, notes=?8 WHERE id=?9",
-            params![
-                name, spec.address_id, spec.date_to, spec.rate, spec.rate_period,
-                if spec.warn { 1 } else { 0 }, warn_days, spec.notes, spec.id
-            ],
-        );
+        store::update(conn, spec, &name, warn_days);
         return Ok(spec.id);
     }
 
@@ -244,42 +54,22 @@ pub fn save(conn: &Connection, spec: &DebtSpec) -> Result<i64, String> {
     }
     let mut account_id = spec.account_id;
     if account_id <= 0 {
-        account_id = conn.query_row("SELECT id FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap_or(0);
+        account_id = crate::store::ops::first_account_id(conn);
     }
     if account_id <= 0 {
         return Err("Для долга нужен хотя бы один счёт.".into());
     }
     let mut currency_id = spec.currency_id;
     if currency_id <= 0 {
-        currency_id = conn
-            .query_row("SELECT currency_id FROM accounts WHERE id = ?1", params![account_id], |r| r.get(0))
-            .unwrap_or_else(|_| crate::helpers::national_currency_id(conn));
+        currency_id = crate::store::ops::account_currency_id(conn, account_id)
+            .unwrap_or_else(|| crate::helpers::national_currency_id(conn));
     }
-    let cat = category(conn, kind, 0);
+    let cat = store::system_category(conn, kind, 0);
     let is_income = if kind == KIND_DEBT { 1 } else { 0 };
 
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let _ = tx.execute_logged(
-        "INSERT INTO debts (kind, name, address_id, account_id, currency_id, sum, date_from, date_to, \
-            rate, rate_period, warn, warn_days, closed, notes, last_interest) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?7)",
-        params![
-            kind, name, spec.address_id, account_id, currency_id, spec.sum, date_from, spec.date_to,
-            spec.rate, spec.rate_period, if spec.warn { 1 } else { 0 }, warn_days, spec.notes
-        ],
-    );
-    let id = tx.last_insert_rowid();
-    let _ = tx.execute_logged(
-        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, \
-            sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, debt_id, debt_role, op_type) \
-         VALUES (?1,?2,?3,0,?4,?5,?6,?7,?8,?9,1,'',0,0,?10,0,0)",
-        params![
-            date_from, account_id, cat, spec.address_id, name, spec.notes,
-            spec.sum, currency_id, is_income, id
-        ],
-    );
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(id)
+    store::insert_debt(
+        conn, kind, &name, spec, account_id, currency_id, &date_from, warn_days, cat, is_income,
+    )
 }
 
 // ---------- repay ----------
@@ -293,23 +83,20 @@ pub fn repay(conn: &Connection, id: i64, amount: f64, date: &str, account_id: i6
     if amount <= 0.0 {
         return Err("Сумма возврата должна быть больше нуля.".into());
     }
-    let value = round2(amount.min(debt.remaining));
+    let value = store::round2(amount.min(debt.remaining));
     if value <= 0.0 {
         return Err("Долг уже погашен.".into());
     }
     let account = if account_id > 0 { account_id } else { debt.account_id };
-    let cat = category(conn, debt.kind, 1);
+    let cat = store::system_category(conn, debt.kind, 1);
     let is_income = if debt.kind == KIND_LOAN { 1 } else { 0 };
     let date = if date.trim().is_empty() { today_rus() } else { date.to_string() };
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let _ = tx.execute_logged(
-        "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, \
-            sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, debt_id, debt_role, op_type) \
-         VALUES (?1,?2,?3,0,?4,?5,'',?6,?7,?8,1,'',0,0,?9,1,0)",
-        params![date, account, cat, debt.address_id, debt.name, value, debt.currency_id, is_income, id],
+    store::insert_debt_operation(
+        &tx, &date, account, cat, debt.address_id, &debt.name, value, debt.currency_id, is_income, id, 1,
     );
     if debt.remaining - value <= 0.005 {
-        let _ = tx.execute_logged("UPDATE debts SET closed = 1 WHERE id = ?1", params![id]);
+        store::close_debt(&tx, id);
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(value)
@@ -324,28 +111,25 @@ pub fn accrue(conn: &Connection, id: i64, date: &str) -> Result<f64, String> {
         return Ok(0.0);
     }
     let last = if debt.last_interest.is_empty() { debt.date_from.clone() } else { debt.last_interest.clone() };
-    let days = days_between(&last, date);
+    let days = store::days_between(&last, date);
     if days <= 0 {
         return Ok(0.0);
     }
     let rate_year = debt.rate * rate_multiplier(debt.rate_period) / 100.0;
     let amount = if debt.remaining > 0.0 {
-        round2(debt.remaining * rate_year * days as f64 / 365.0)
+        store::round2(debt.remaining * rate_year * days as f64 / 365.0)
     } else {
         0.0
     };
-    let cat = category(conn, debt.kind, 2);
+    let cat = store::system_category(conn, debt.kind, 2);
     let is_income = if debt.kind == KIND_LOAN { 1 } else { 0 };
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     if amount > 0.0 {
-        let _ = tx.execute_logged(
-            "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, \
-                sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, debt_id, debt_role, op_type) \
-             VALUES (?1,?2,?3,0,?4,?5,'',?6,?7,?8,1,'',0,0,?9,2,0)",
-            params![date, debt.account_id, cat, debt.address_id, debt.name, amount, debt.currency_id, is_income, id],
+        store::insert_debt_operation(
+            &tx, date, debt.account_id, cat, debt.address_id, &debt.name, amount, debt.currency_id, is_income, id, 2,
         );
     }
-    let _ = tx.execute_logged("UPDATE debts SET last_interest = ?1 WHERE id = ?2", params![date, id]);
+    store::set_last_interest(&tx, id, date);
     tx.commit().map_err(|e| e.to_string())?;
     Ok(amount)
 }
@@ -380,7 +164,7 @@ pub fn due_soon(conn: &Connection, today: &str) -> Vec<(i64, String, String, i64
             continue;
         }
         let Some(due_key) = date_to_key(&d.date_to) else { continue };
-        let days = days_between(today, &d.date_to);
+        let days = store::days_between(today, &d.date_to);
         if due_key < today_key {
             out.push((d.id, d.name, d.date_to, -days));
         } else if days <= d.warn_days {
@@ -390,17 +174,11 @@ pub fn due_soon(conn: &Connection, today: &str) -> Vec<(i64, String, String, i64
     out
 }
 
-// ---------- to_date ----------
-/// Нормализует дату «ДД.ММ.ГГГГ» (для подсказок); при мусоре — None.
-pub fn to_date(s: &str) -> Option<String> {
-    let (y, m, d) = parse_date_rus(s)?;
-    Some(date_to_rus(y, m, d))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::init_db;
+    use rusqlite::{ params, Connection };
 
     fn seeded() -> Connection {
         let conn = Connection::open_in_memory().unwrap();

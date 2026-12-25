@@ -5,13 +5,14 @@
 //! переиспользуется для диалога закладок.
 
 use crate::ui_model::ListModel;
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use crate::{ MainWindow, ComboItem, RefDraft, RateDraft, RefRow };
-use crate::db::{ open_db, ExecLogger };
+use crate::db::open_db;
 use crate::helpers::{ format_amount, national_currency_id, parse_f64, to_ss, today_rus };
 use crate::menus::{ info_dialog };
 use crate::ops::{ refresh_after_change };
 use crate::store::{ BookmarkRepo, Repository };
+use crate::store::refs as refs_store;
 use crate::tabs::{ refresh_tabs };
 
 /// Репозиторий закладок.
@@ -23,31 +24,19 @@ pub fn refresh_refs(ui: &MainWindow, conn: &Connection) {
     let kind = ui.get_ref_kind();
     let (list, parents) = match kind.as_str() {
         "category" => {
-            let rows: Vec<RefRow> = conn
-                .prepare("SELECT id, name, parent_id, direction FROM categories ORDER BY direction, name")
-                .unwrap()
-                .query_map([], |r| {
-                    let parent: i64 = r.get(2)?;
-                    let pname = if parent > 0 {
-                        conn.query_row("SELECT name FROM categories WHERE id = ?1", params![parent], |x| x.get::<_, String>(0)).unwrap_or_default()
-                    } else { String::new() };
-                    Ok(RefRow {
-                        id: r.get(0)?,
-                        name: to_ss(&r.get::<_, String>(1)?),
-                        parent: to_ss(&pname),
-                        direction: r.get(3)?,
-                    })
+            let rows: Vec<RefRow> = refs_store::categories_rows(conn)
+                .into_iter()
+                .map(|(id, name, _parent_id, direction, parent)| RefRow {
+                    id: id as i32,
+                    name: to_ss(&name),
+                    parent: to_ss(&parent),
+                    direction: direction as i32,
                 })
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap_or_default();
-            let p: Vec<ComboItem> = conn
-                .prepare("SELECT id, name FROM categories WHERE parent_id = 0 AND direction <> 2 ORDER BY name")
-                .unwrap()
-                .query_map([], |r| Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) }))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap_or_default();
+                .collect();
+            let p: Vec<ComboItem> = refs_store::parent_categories_combo(conn)
+                .into_iter()
+                .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+                .collect();
             (rows, p)
         }
         "destination" => (load_simple_ref(conn, "destinations"), Vec::new()),
@@ -62,13 +51,15 @@ pub fn refresh_refs(ui: &MainWindow, conn: &Connection) {
 // ---------- load_simple_ref ----------
 /// Читает простой (плоский) справочник по имени таблицы.
 pub fn load_simple_ref(conn: &Connection, table: &str) -> Vec<RefRow> {
-    let sql = format!("SELECT id, name FROM {} ORDER BY name", table);
-    conn.prepare(&sql)
-        .unwrap()
-        .query_map([], |r| Ok(RefRow { id: r.get(0)?, name: to_ss(&r.get::<_, String>(1)?), parent: String::default(), direction: 0 }))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default()
+    refs_store::simple_ref_rows(conn, table)
+        .into_iter()
+        .map(|(id, name)| RefRow {
+            id: id as i32,
+            name: to_ss(&name),
+            parent: String::default(),
+            direction: 0,
+        })
+        .collect()
 }
 
 // ---------- ref_select ----------
@@ -123,23 +114,12 @@ pub fn ref_save(ui: &MainWindow) {
         }
     };
     let res: rusqlite::Result<()> = match kind.as_str() {
-        "category" => {
-            let parent = d.parent_id as i64;
-            if id == 0 {
-                tx.execute(
-                    "INSERT INTO categories (name, parent_id, direction) VALUES (?1,?2,?3)",
-                    params![d.name.to_string(), parent, d.direction as i64],
-                ).map(|_| ())
-            } else {
-                tx.execute(
-                    "UPDATE categories SET name=?1, parent_id=?2, direction=?3 WHERE id=?4",
-                    params![d.name.to_string(), parent, d.direction as i64, id],
-                ).map(|_| ())
-            }
-        }
-        "destination" => save_simple_ref(&tx, "destinations", &d, id),
-        "address" => save_simple_ref(&tx, "addresses", &d, id),
-        "flag" => save_simple_ref(&tx, "flags", &d, id),
+        "category" => refs_store::save_category(
+            &tx, id, &d.name.to_string(), d.parent_id as i64, d.direction as i64,
+        ),
+        "destination" => refs_store::save_simple_ref(&tx, "destinations", id, &d.name.to_string()),
+        "address" => refs_store::save_simple_ref(&tx, "addresses", id, &d.name.to_string()),
+        "flag" => refs_store::save_simple_ref(&tx, "flags", id, &d.name.to_string()),
         _ => Ok(()),
     };
     match res.and_then(|()| tx.commit()) {
@@ -153,18 +133,6 @@ pub fn ref_save(ui: &MainWindow) {
     }
 }
 
-// ---------- save_simple_ref ----------
-/// INSERT либо UPDATE простого справочника в переданной транзакции.
-fn save_simple_ref(tx: &rusqlite::Transaction<'_>, table: &str, d: &RefDraft, id: i64) -> rusqlite::Result<()> {
-    if id == 0 {
-        let sql = format!("INSERT INTO {} (name) VALUES (?1)", table);
-        tx.execute(&sql, params![d.name.to_string()]).map(|_| ())
-    } else {
-        let sql = format!("UPDATE {} SET name=?1 WHERE id=?2", table);
-        tx.execute(&sql, params![d.name.to_string(), id]).map(|_| ())
-    }
-}
-
 // ---------- delete_ref ----------
 /// Удаляет запись справочника по id; выбор таблицы — по `kind`.
 pub fn delete_ref(ui: &MainWindow, conn: &Connection, kind: String, id: i64) {
@@ -175,8 +143,7 @@ pub fn delete_ref(ui: &MainWindow, conn: &Connection, kind: String, id: i64) {
         "flag" => "flags",
         _ => return,
     };
-    let sql = format!("DELETE FROM {} WHERE id = ?1", table);
-    if let Err(e) = conn.execute_logged(&sql, params![id]) {
+    if let Err(e) = refs_store::delete_ref(conn, table, id) {
         info_dialog(ui, "Справочник", &format!("Не удалось удалить запись: {}", e));
     }
 }
@@ -187,32 +154,22 @@ pub fn delete_ref(ui: &MainWindow, conn: &Connection, kind: String, id: i64) {
 // ---------- refresh_currencies ----------
 /// Перечитывает список валют и курсы выбранной валюты.
 pub fn refresh_currencies(ui: &MainWindow, conn: &Connection) {
-    let cur: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM currencies ORDER BY is_national DESC, name")
-        .unwrap()
-        .query_map([], |r| Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) }))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let cur: Vec<ComboItem> = refs_store::currencies_combo(conn)
+        .into_iter()
+        .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+        .collect();
     ui.set_currencies(ListModel::from(cur));
 
-    let rates: Vec<RateDraft> = {
-        let mut rows = Vec::new();
-        if let Ok(mut stmt) = conn.prepare_cached("SELECT id, date, amount FROM rates WHERE currency_id = ?1 ORDER BY date DESC")
-            && let Ok(iter) = stmt.query_map(params![ui.get_cur_selected() as i64], |r| {
-                Ok(RateDraft {
-                    id: r.get(0)?,
-                    date: to_ss(&r.get::<_, String>(1)?),
-                    national: to_ss(&format_amount(conn, r.get::<_, f64>(2)?, national_currency_id(conn))),
-                    foreign: String::default(),
-                })
-            }) {
-                for x in iter.flatten() {
-                    rows.push(x);
-                }
-            }
-        rows
-    };
+    let nat = national_currency_id(conn);
+    let rates: Vec<RateDraft> = refs_store::rates_rows(conn, ui.get_cur_selected() as i64)
+        .into_iter()
+        .map(|(id, date, amount)| RateDraft {
+            id: id as i32,
+            date: to_ss(&date),
+            national: to_ss(&format_amount(conn, amount, nat)),
+            foreign: String::default(),
+        })
+        .collect();
     ui.set_rates(ListModel::from(rates));
     ui.set_rate_draft(RateDraft::default());
 }
@@ -224,11 +181,7 @@ pub fn cur_select(ui: &MainWindow, idx: i32) {
     if idx >= 0
         && let Some(item) = ui.get_currencies().row_data(idx as usize) {
             let conn = open_db().unwrap();
-            let (name, iso, digits, nat): (String, i64, i64, i64) = conn.query_row(
-                "SELECT name, iso, digits, is_national FROM currencies WHERE id = ?1",
-                params![item.id as i64],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            ).unwrap_or_default();
+            let (name, iso, digits, nat) = refs_store::currency_row(&conn, item.id as i64);
             ui.set_cur_name(to_ss(&name));
             ui.set_cur_iso(iso as i32);
             ui.set_cur_digits(digits as i32);
@@ -259,31 +212,13 @@ pub fn cur_action(ui: &MainWindow, action: String) {
     let res: rusqlite::Result<()> = (|| {
         match action.as_str() {
             "add" if !d_name.is_empty() => {
-                tx.execute(
-                    "INSERT INTO currencies (name, iso, digits, is_national) VALUES (?1,?2,?3,?4)",
-                    params![d_name, iso, digits, nat],
-                )?;
-                if nat == 1 {
-                    tx.execute(
-                        "UPDATE currencies SET is_national = 0 WHERE is_national = 1 AND id <> (SELECT MAX(id) FROM currencies)",
-                        [],
-                    )?;
-                }
+                refs_store::currency_insert(&tx, &d_name, iso, digits, nat)?;
             }
             "save" if sel_id > 0 => {
-                tx.execute(
-                    "UPDATE currencies SET name=?1, iso=?2, digits=?3, is_national=?4 WHERE id=?5",
-                    params![d_name, iso, digits, nat, sel_id],
-                )?;
-                if nat == 1 {
-                    tx.execute(
-                        "UPDATE currencies SET is_national = 0 WHERE is_national = 1 AND id <> ?1",
-                        params![sel_id],
-                    )?;
-                }
+                refs_store::currency_update(&tx, sel_id, &d_name, iso, digits, nat)?;
             }
             "delete" if sel_id > 0 => {
-                tx.execute("DELETE FROM currencies WHERE id = ?1", params![sel_id])?;
+                refs_store::currency_delete(&tx, sel_id)?;
             }
             _ => {}
         }
@@ -306,12 +241,11 @@ pub fn rate_action(ui: &MainWindow, action: String) {
         "add" => {
             let date = if d.date.to_string().is_empty() { today_rus() } else { d.date.to_string() };
             if cur_id > 0 && rate_val > 0.0 {
-                let _ = conn.execute_logged("INSERT INTO rates (date, currency_id, amount) VALUES (?1,?2,?3)",
-                    params![date, cur_id, rate_val]);
+                refs_store::rate_insert_raw(&conn, &date, cur_id, rate_val);
             }
         }
         "delete" if d.id > 0 => {
-            let _ = conn.execute_logged("DELETE FROM rates WHERE id = ?1", params![d.id as i64]);
+            refs_store::rate_delete(&conn, d.id as i64);
         }
         _ => {}
     }

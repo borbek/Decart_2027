@@ -89,17 +89,16 @@ fn persist_sec_edit(ui: &MainWindow) {
 }
 
 // ---------- settings_sec_selected ----------
-/// Выбор раздела в списке: загружает его карточку.
-pub fn settings_sec_selected(ui: &MainWindow, id: i32) {
-    if ui.get_settings_section_adding() {
+/// Выбор строки списка (индекс): загружает карточку раздела.
+pub fn settings_sec_selected(ui: &MainWindow, idx: i32) {
+    if ui.get_settings_section_adding() || idx < 0 {
         return;
     }
     let list: Vec<ComboItem> = ui.get_settings_sections().iter().collect();
-    if let Some(idx) = list.iter().position(|x| x.id == id) {
-        ui.set_settings_section_select(idx as i32);
-        let conn = open_db().unwrap();
-        load_section(ui, &conn, id as i64);
-    }
+    let Some(item) = list.get(idx as usize) else { return };
+    ui.set_settings_section_select(idx);
+    let conn = open_db().unwrap();
+    load_section(ui, &conn, item.id as i64);
 }
 
 // ---------- settings_sec_name_changed ----------

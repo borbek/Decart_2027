@@ -4,7 +4,196 @@
 	import type { CtxMenuItem } from '$lib/context-menu';
 
 	let menu = $state<{ x: number; y: number; idx: number } | null>(null);
-	let ctrl = $state(false);
+	let bar = $state<HTMLDivElement | null>(null);
+
+	/** Перетаскивание указателем: нативный HTML5-drag даёт «запрет» и не
+	 *  показывает, куда встанет вкладка, поэтому рисуем плавающую копию и
+	 *  линию места вставки сами. */
+	interface PendingDrag {
+		idx: number;
+		pointerId: number;
+		startX: number;
+		startY: number;
+		el: HTMLElement;
+		offsetX: number;
+		offsetY: number;
+		title: string;
+		icon: number;
+		isGroup: boolean;
+		dragging: boolean;
+	}
+
+	interface DragGhost {
+		title: string;
+		icon: number;
+		isGroup: boolean;
+		x: number;
+		y: number;
+		offsetX: number;
+		offsetY: number;
+	}
+
+	let dragIdx = $state<number | null>(null);
+	let dragGhost = $state<DragGhost | null>(null);
+	let dropMark = $state<{ idx: number; side: 'before' | 'after' } | null>(null);
+	let pending: PendingDrag | null = null;
+	let suppressClickUntil = 0;
+
+	const DRAG_THRESHOLD = 5;
+
+	// Заголовок группы (первая вкладка внутри открытой группы) и «Все счета»
+	// остаются на месте — их не перетаскиваем.
+	function isFixedTab(t: { id: number; isGroup: boolean }, idx: number): boolean {
+		return t.id === -1 || (idx === 0 && t.isGroup);
+	}
+
+	// Сообщаем бэкенду положение вкладок: по нему считается место вставки
+	// при перетаскивании.
+	function reportGeometry() {
+		if (!bar) return;
+		const nodes = bar.querySelectorAll<HTMLElement>('.app-tab');
+		let n = 0;
+		for (const [idx, t] of (appState.tabs ?? []).entries()) {
+			if (t.visible === false) continue;
+			const el = nodes[n++];
+			if (!el) continue;
+			const r = el.getBoundingClientRect();
+			void send('on_tab_geometry', { idx, x: r.left, w: r.width });
+		}
+	}
+
+	$effect(() => {
+		appState.tabs;
+		reportGeometry();
+	});
+
+	function onTabPointerDown(e: PointerEvent, idx: number) {
+		if (e.button !== 0) return;
+		const t = (appState.tabs ?? [])[idx];
+		if (!t || isFixedTab(t, idx)) return;
+		if ((e.target as HTMLElement | null)?.closest('.tab-close')) return;
+		const el = e.currentTarget as HTMLElement;
+		const r = el.getBoundingClientRect();
+		pending = {
+			idx,
+			pointerId: e.pointerId,
+			startX: e.clientX,
+			startY: e.clientY,
+			el,
+			offsetX: e.clientX - r.left,
+			offsetY: e.clientY - r.top,
+			title: t.title,
+			icon: t.icon,
+			isGroup: t.isGroup,
+			dragging: false,
+		};
+	}
+
+	function updateDropMark(clientX: number) {
+		if (!pending || dragIdx === null || !bar) {
+			dropMark = null;
+			return;
+		}
+		const tabs = appState.tabs ?? [];
+		const nodes = bar.querySelectorAll<HTMLElement>('.app-tab');
+		let n = 0;
+		const others: { idx: number; center: number }[] = [];
+		for (const [idx, t] of tabs.entries()) {
+			if (t.visible === false) continue;
+			const el = nodes[n++];
+			if (!el) continue;
+			if (idx === dragIdx || isFixedTab(t, idx)) continue;
+			const r = el.getBoundingClientRect();
+			others.push({ idx, center: r.left + r.width / 2 });
+		}
+		const before = others.find((o) => clientX < o.center);
+		if (before) {
+			dropMark = { idx: before.idx, side: 'before' };
+		} else if (others.length > 0) {
+			dropMark = { idx: others[others.length - 1].idx, side: 'after' };
+		} else {
+			dropMark = null;
+		}
+	}
+
+	function beginDrag(e: PointerEvent) {
+		if (!pending) return;
+		pending.dragging = true;
+		try {
+			pending.el.setPointerCapture(pending.pointerId);
+		} catch {
+			// захват указателя необязателен
+		}
+		dragIdx = pending.idx;
+		document.body.classList.add('tab-dragging');
+		dragGhost = {
+			title: pending.title,
+			icon: pending.icon,
+			isGroup: pending.isGroup,
+			x: e.clientX,
+			y: e.clientY,
+			offsetX: pending.offsetX,
+			offsetY: pending.offsetY,
+		};
+		updateDropMark(e.clientX);
+	}
+
+	function onWindowPointerMove(e: PointerEvent) {
+		const p = pending;
+		if (!p || e.pointerId !== p.pointerId) return;
+		if (!p.dragging) {
+			const dx = e.clientX - p.startX;
+			const dy = e.clientY - p.startY;
+			if (dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return;
+			beginDrag(e);
+			return;
+		}
+		e.preventDefault();
+		if (dragGhost) {
+			dragGhost.x = e.clientX;
+			dragGhost.y = e.clientY;
+		}
+		updateDropMark(e.clientX);
+	}
+
+	function endDrag(e: PointerEvent, commit: boolean) {
+		const p = pending;
+		if (!p || e.pointerId !== p.pointerId) return;
+		const wasDragging = p.dragging;
+		const idx = p.idx;
+		if (wasDragging) {
+			try {
+				p.el.releasePointerCapture(p.pointerId);
+			} catch {
+				// уже отпущен
+			}
+			document.body.classList.remove('tab-dragging');
+			dragIdx = null;
+			dragGhost = null;
+			dropMark = null;
+			// клик после перетаскивания не должен переключать вкладку
+			suppressClickUntil = performance.now() + 300;
+			if (commit) void send('on_tab_drag_drop', { idx, x: e.clientX });
+		}
+		pending = null;
+	}
+
+	function onWindowPointerUp(e: PointerEvent) {
+		endDrag(e, true);
+	}
+
+	function onWindowPointerCancel(e: PointerEvent) {
+		endDrag(e, false);
+	}
+
+	function onTabClick(e: MouseEvent, idx: number) {
+		if (performance.now() < suppressClickUntil) {
+			e.preventDefault();
+			e.stopPropagation();
+			return;
+		}
+		select(idx, e.ctrlKey);
+	}
 
 	const items = $derived.by((): CtxMenuItem[] => {
 		if (!menu) return [];
@@ -92,9 +281,15 @@
 	}
 </script>
 
-<svelte:window onclick={closeMenu} />
+<svelte:window
+	onclick={closeMenu}
+	onresize={reportGeometry}
+	onpointermove={onWindowPointerMove}
+	onpointerup={onWindowPointerUp}
+	onpointercancel={onWindowPointerCancel}
+/>
 
-<div class="app-tabbar">
+<div class="app-tabbar" bind:this={bar} onscroll={reportGeometry}>
 	{#each appState.tabs ?? [] as t, idx (idx)}
 		{#if t.visible !== false}
 			<div
@@ -102,13 +297,15 @@
 				class:active={t.isSelected}
 				class:marked={t.marked}
 				class:tab-group={t.isGroup}
-				title={t.isGroup ? 'Группа закладок' : undefined}
-				draggable={ctrl}
+				class:dragging={dragIdx === idx}
+				class:drop-before={dropMark?.idx === idx && dropMark.side === 'before'}
+				class:drop-after={dropMark?.idx === idx && dropMark.side === 'after'}
+				title={t.isGroup ? 'Группа закладок' : 'Перетащите вкладку, чтобы изменить порядок'}
 				role="tab"
 				tabindex="0"
 				aria-selected={t.isSelected}
-				onmousedown={(e) => (ctrl = e.ctrlKey)}
-				onclick={(e) => select(idx, e.ctrlKey)}
+				onpointerdown={(e) => onTabPointerDown(e, idx)}
+				onclick={(e) => onTabClick(e, idx)}
 				onkeydown={(e) => {
 					if (e.key === 'Enter' || e.key === ' ') {
 						e.preventDefault();
@@ -116,9 +313,6 @@
 					}
 				}}
 				oncontextmenu={(e) => onContext(e, idx)}
-				ondragend={(e) => {
-					if (e.clientX > 0) void send('on_tab_drag_drop', { idx, x: e.clientX });
-				}}
 			>
 				{#if appState.viewTabIcons}
 					{#if t.isGroup}
@@ -147,6 +341,27 @@
 	{/each}
 	<button class="app-tab-add" title="Добавить закладку" onclick={() => void send('on_tab_add')}>+</button>
 </div>
+
+{#if dragGhost}
+	<div
+		class="tab-drag-ghost"
+		class:tab-group={dragGhost.isGroup}
+		style="left:{dragGhost.x - dragGhost.offsetX}px; top:{dragGhost.y - dragGhost.offsetY}px"
+	>
+		{#if appState.viewTabIcons}
+			{#if dragGhost.isGroup}
+				<span class="tab-dot group" aria-hidden="true">
+					<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">
+						<path d="M1.5 3.4h3.1l1.1 1.2h4.8v4.7h-9z" />
+					</svg>
+				</span>
+			{:else}
+				<span class="tab-dot" class:typed={dragGhost.icon >= 0} class:empty={dragGhost.icon < 0}></span>
+			{/if}
+		{/if}
+		<span class="tab-title">{dragGhost.title}</span>
+	</div>
+{/if}
 
 {#if menu}
 	<ContextMenu x={menu.x} y={menu.y} {items} onselect={onPick} />

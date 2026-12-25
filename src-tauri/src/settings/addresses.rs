@@ -128,17 +128,16 @@ fn persist_addr_edit(ui: &MainWindow) {
 }
 
 // ---------- settings_addr_selected ----------
-/// Выбор адресата в списке: загружает его карточку.
-pub fn settings_addr_selected(ui: &MainWindow, id: i32) {
-    if ui.get_settings_addr_adding() {
+/// Выбор строки списка (индекс): загружает карточку адресата.
+pub fn settings_addr_selected(ui: &MainWindow, idx: i32) {
+    if ui.get_settings_addr_adding() || idx < 0 {
         return;
     }
     let list: Vec<ComboItem> = ui.get_settings_addrs().iter().collect();
-    if let Some(idx) = list.iter().position(|x| x.id == id) {
-        ui.set_settings_addr_select(idx as i32);
-        let conn = open_db().unwrap();
-        load_addr(ui, &conn, id as i64);
-    }
+    let Some(item) = list.get(idx as usize) else { return };
+    ui.set_settings_addr_select(idx);
+    let conn = open_db().unwrap();
+    load_addr(ui, &conn, item.id as i64);
 }
 
 // ---------- settings_addr_field_changed ----------

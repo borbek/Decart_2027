@@ -5,11 +5,13 @@
 //! поле `filter` закладки или раздела и управляет шаблонами фильтра.
 
 use crate::ui_model::ListModel;
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use chrono::{Datelike, Duration, NaiveDate};
 use crate::{ComboItem, FilterSettings, MainWindow};
-use crate::db::{ open_db, ExecLogger };
+use crate::db::open_db;
 use crate::helpers::{build_calendar, cal_date, cal_shift, name_by_id, to_ss};
+use crate::store::refs as refs_store;
+use crate::store::settings as settings_store;
 
 // ---------- Сериализация фильтра ----------
 /// Сериализует настройки фильтра в строку с префиксом `FS`.
@@ -47,13 +49,10 @@ pub fn fs_deserialize(s: &str) -> Option<FilterSettings> {
 // ---------- refresh_filter_templates ----------
 /// Перечитывает список шаблонов фильтра из БД в модель UI.
 fn refresh_filter_templates(ui: &MainWindow, conn: &Connection) {
-    let tm: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM templates ORDER BY name")
-        .unwrap()
-        .query_map([], |r| Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) }))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let tm: Vec<ComboItem> = settings_store::templates_list(conn)
+        .into_iter()
+        .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+        .collect();
     ui.set_filter_templates(ListModel::from(tm));
     ui.set_filter_template_idx(-1);
 }
@@ -61,13 +60,10 @@ fn refresh_filter_templates(ui: &MainWindow, conn: &Connection) {
 // ---------- load_fs_currencies ----------
 /// Загружает валюты (национальная — первой) и выбирает `need_id`.
 fn load_fs_currencies(ui: &MainWindow, conn: &Connection, need_id: i32) {
-    let rows: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM currencies ORDER BY is_national DESC, name")
-        .unwrap()
-        .query_map([], |r| Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) }))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let rows: Vec<ComboItem> = refs_store::currencies_combo(conn)
+        .into_iter()
+        .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+        .collect();
     let idx = rows.iter().position(|c| c.id == need_id).unwrap_or(0);
     ui.set_filter_currencies(ListModel::from(rows));
     ui.set_filter_currency_idx(idx as i32);
@@ -175,13 +171,10 @@ fn list_items(conn: &Connection, t: i32) -> Vec<ComboItem> {
         4 => "flags",
         _ => "accounts",
     };
-    let sql = format!("SELECT id, name FROM {} ORDER BY name", table);
-    conn.prepare(&sql)
-        .unwrap()
-        .query_map([], |r| Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) }))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default()
+    refs_store::simple_ref_rows(conn, table)
+        .into_iter()
+        .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+        .collect()
 }
 
 // ---------- rebuild_fs_list ----------
@@ -220,22 +213,14 @@ pub fn open_filter_settings(ui: &MainWindow) {
     if ui.get_settings_tab() == 1 {
         let sec = ui.get_settings_section_draft();
         if sec.id > 0
-            && let Ok(stored) = conn.query_row(
-                "SELECT filter FROM sections WHERE id = ?1",
-                params![sec.id as i64],
-                |r| r.get::<_, String>(0),
-            )
+            && let Some(stored) = settings_store::section_filter(&conn, sec.id as i64)
                 && let Some(v) = fs_deserialize(&stored) {
                     f = v;
                 }
     } else {
         let bm = ui.get_settings_bookmark_draft();
         if bm.id > 0
-            && let Ok(stored) = conn.query_row(
-                "SELECT filter FROM bookmarks WHERE id = ?1",
-                params![bm.id as i64],
-                |r| r.get::<_, String>(0),
-            )
+            && let Some(stored) = settings_store::bookmark_filter(&conn, bm.id as i64)
                 && let Some(v) = fs_deserialize(&stored) {
                     f = v;
                 }
@@ -421,11 +406,7 @@ pub fn fs_clear_all(ui: &MainWindow) {
 /// Загружает настройки выбранного шаблона в диалог.
 pub fn fs_template_selected(ui: &MainWindow, id: i32) {
     let conn = open_db().unwrap();
-    let Ok(settings) = conn.query_row(
-        "SELECT settings FROM templates WHERE id = ?1",
-        params![id as i64],
-        |r| r.get::<_, String>(0),
-    ) else {
+    let Some(settings) = settings_store::template_settings(&conn, id as i64) else {
         return;
     };
     let mut f = if settings.is_empty() {
@@ -457,21 +438,17 @@ pub fn fs_template_save(ui: &MainWindow) {
     };
     let conn = open_db().unwrap();
     let f = ui.get_filter_settings();
-    let _ = conn.execute_logged(
-        "UPDATE templates SET settings = ?1 WHERE id = ?2",
-        params![fs_serialize(&f), t.id as i64],
-    );
+    settings_store::template_save(&conn, t.id as i64, &fs_serialize(&f));
 }
 
 /// Создаёт новый пустой шаблон и выбирает его.
 pub fn fs_template_new(ui: &MainWindow) {
     let conn = open_db().unwrap();
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM templates", [], |r| r.get(0)).unwrap_or(0);
+    let n = settings_store::template_count(&conn);
     let name = format!("Шаблон {}", n + 1);
-    let Ok(_) = conn.execute("INSERT INTO templates (name, settings) VALUES (?1, '')", params![name]) else {
+    let Some(new_id) = settings_store::template_add(&conn, &name) else {
         return;
     };
-    let new_id: i64 = conn.last_insert_rowid();
     refresh_filter_templates(ui, &conn);
     let list: Vec<ComboItem> = ui.get_filter_templates().iter().collect();
     let idx = list.iter().position(|t| t.id as i64 == new_id).unwrap_or(0) as i32;
@@ -488,7 +465,7 @@ pub fn fs_template_delete(ui: &MainWindow) {
         return;
     };
     let conn = open_db().unwrap();
-    let _ = conn.execute_logged("DELETE FROM templates WHERE id = ?1", params![t.id as i64]);
+    settings_store::template_delete(&conn, t.id as i64);
     refresh_filter_templates(ui, &conn);
 }
 
@@ -549,18 +526,12 @@ pub fn fs_save(ui: &MainWindow) {
     if ui.get_settings_tab() == 1 {
         let sec = ui.get_settings_section_draft();
         if sec.id > 0 {
-            let _ = conn.execute_logged(
-                "UPDATE sections SET filter = ?1 WHERE id = ?2",
-                params![fs_serialize(&f), sec.id as i64],
-            );
+            settings_store::save_section_filter(&conn, sec.id as i64, &fs_serialize(&f));
         }
     } else {
         let bm = ui.get_settings_bookmark_draft();
         if bm.id > 0 {
-            let _ = conn.execute_logged(
-                "UPDATE bookmarks SET filter = ?1 WHERE id = ?2",
-                params![fs_serialize(&f), bm.id as i64],
-            );
+            settings_store::save_bookmark_filter(&conn, bm.id as i64, &fs_serialize(&f));
             // если эта закладка открыта активной вкладкой — перестраиваем таблицу
             // и подпись фильтра в строке статуса
             let active = ui

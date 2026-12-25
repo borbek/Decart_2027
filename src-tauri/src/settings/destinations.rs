@@ -106,17 +106,16 @@ fn persist_dest_edit(ui: &MainWindow) {
 }
 
 // ---------- settings_dest_selected ----------
-/// Выбор назначения в списке: загружает его карточку.
-pub fn settings_dest_selected(ui: &MainWindow, id: i32) {
-    if ui.get_settings_dest_adding() {
+/// Выбор строки списка (индекс): загружает карточку назначения.
+pub fn settings_dest_selected(ui: &MainWindow, idx: i32) {
+    if ui.get_settings_dest_adding() || idx < 0 {
         return;
     }
     let list: Vec<ComboItem> = ui.get_settings_dests().iter().collect();
-    if let Some(idx) = list.iter().position(|x| x.id == id) {
-        ui.set_settings_dest_select(idx as i32);
-        let conn = open_db().unwrap();
-        load_dest(ui, &conn, id as i64);
-    }
+    let Some(item) = list.get(idx as usize) else { return };
+    ui.set_settings_dest_select(idx);
+    let conn = open_db().unwrap();
+    load_dest(ui, &conn, item.id as i64);
 }
 
 // ---------- settings_dest_field_changed ----------

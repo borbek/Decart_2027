@@ -20,14 +20,10 @@ const REPO: BookmarkRepo = BookmarkRepo;
 fn bm_items(conn: &Connection) -> Vec<ComboItem> {
     let mut items: Vec<ComboItem> = Vec::new();
     items.push(ComboItem { id: -1, text: to_ss("Все счета") });
-    // TODO(шаг 9): перенести выборку счетов в AccountRepo
-    let accounts: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM accounts ORDER BY name")
-        .unwrap()
-        .query_map([], |r| Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) }))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let accounts: Vec<ComboItem> = crate::store::refs::accounts_combo(conn)
+        .into_iter()
+        .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+        .collect();
     items.extend(accounts);
     for (id, name) in REPO.list_summaries(conn).unwrap_or_default() {
         items.push(ComboItem { id: id as i32, text: to_ss(&name) });
@@ -52,7 +48,12 @@ pub fn refresh_settings_bookmarks(ui: &MainWindow, conn: &Connection) {
     };
     ui.set_settings_bookmark_select(idx);
     if idx >= 0 {
-        load_bookmark(ui, conn, list[idx as usize].id as i64);
+        let id = list[idx as usize].id as i64;
+        if id > 0 {
+            load_bookmark(ui, conn, id);
+        } else {
+            reset_draft(ui);
+        }
     } else {
         reset_draft(ui);
     }
@@ -141,16 +142,20 @@ pub fn persist_edit(ui: &MainWindow) {
 }
 
 // ---------- settings_bm_selected ----------
-/// Выбор закладки в списке: загружает её черновик.
-pub fn settings_bm_selected(ui: &MainWindow, id: i32) {
-    if ui.get_settings_bookmark_adding() {
+/// Выбор строки списка (индекс): загружает черновик закладки.
+/// «Все счета» (id = -1) не редактируется — черновик сбрасывается.
+pub fn settings_bm_selected(ui: &MainWindow, idx: i32) {
+    if ui.get_settings_bookmark_adding() || idx < 0 {
         return;
     }
     let list: Vec<ComboItem> = ui.get_settings_bookmarks().iter().collect();
-    if let Some(idx) = list.iter().position(|x| x.id == id) {
-        ui.set_settings_bookmark_select(idx as i32);
+    let Some(item) = list.get(idx as usize) else { return };
+    ui.set_settings_bookmark_select(idx);
+    if item.id > 0 {
         let conn = open_db().unwrap();
-        load_bookmark(ui, &conn, id as i64);
+        load_bookmark(ui, &conn, item.id as i64);
+    } else {
+        reset_draft(ui);
     }
 }
 
@@ -243,7 +248,12 @@ pub fn settings_bm_cancel(ui: &MainWindow) {
     let list: Vec<ComboItem> = ui.get_settings_bookmarks().iter().collect();
     let idx = ui.get_settings_bookmark_select();
     if idx >= 0 && (idx as usize) < list.len() {
-        load_bookmark(ui, &conn, list[idx as usize].id as i64);
+        let id = list[idx as usize].id as i64;
+        if id > 0 {
+            load_bookmark(ui, &conn, id);
+        } else {
+            reset_draft(ui);
+        }
     } else if list.is_empty() {
         reset_draft(ui);
     } else {

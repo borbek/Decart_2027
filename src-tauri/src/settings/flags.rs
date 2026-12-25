@@ -111,13 +111,16 @@ fn persist_flag_edit(ui: &MainWindow) {
 }
 
 // ---------- settings_flag_selected ----------
-/// Выбор метки в списке: загружает её карточку.
-pub fn settings_flag_selected(ui: &MainWindow, id: i32) {
-    if ui.get_settings_flag_adding() {
+/// Выбор строки списка (индекс): загружает карточку метки.
+pub fn settings_flag_selected(ui: &MainWindow, idx: i32) {
+    if ui.get_settings_flag_adding() || idx < 0 {
         return;
     }
+    let list: Vec<ComboItem> = ui.get_settings_flags().iter().collect();
+    let Some(item) = list.get(idx as usize) else { return };
+    ui.set_settings_flag_select(idx);
     let conn = open_db().unwrap();
-    load_flag(ui, &conn, id as i64);
+    load_flag(ui, &conn, item.id as i64);
 }
 
 // ---------- settings_flag_field_changed ----------

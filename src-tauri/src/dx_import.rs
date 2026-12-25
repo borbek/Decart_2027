@@ -8,13 +8,14 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 
 use crate::db::open_db;
 use crate::dx;
 use crate::import::ImportStats;
 use crate::menus::info_dialog;
 use crate::ops::refresh_after_change;
+use crate::store::import as import_store;
 use crate::MainWindow;
 
 // ---------- dx_date ----------
@@ -26,24 +27,6 @@ fn dx_date(raw: u32) -> String {
     match DateTime::<Utc>::from_timestamp(raw as i64, 0) {
         Some(dt) => dt.format("%d.%m.%Y").to_string(),
         None => String::new(),
-    }
-}
-
-// ---------- clear_tables ----------
-/// Очищает данные перед заливкой (как импорт `.DXT`).
-fn clear_tables(conn: &Connection) {
-    for sql in [
-        "DELETE FROM operation_flags",
-        "DELETE FROM operations",
-        "DELETE FROM rates",
-        "DELETE FROM accounts",
-        "DELETE FROM categories",
-        "DELETE FROM destinations",
-        "DELETE FROM addresses",
-        "DELETE FROM flags",
-        "DELETE FROM currencies",
-    ] {
-        let _ = conn.execute(sql, []);
     }
 }
 
@@ -62,22 +45,15 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
 
     let mut stats = ImportStats::default();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    clear_tables(&tx);
+    import_store::clear_data_silent(&tx);
     // служебная категория: у операций внешний ключ на categories
-    let _ = tx.execute(
-        "INSERT INTO categories (name, parent_id, direction) VALUES ('(не указана)', 0, 0)",
-        [],
-    );
-    let placeholder_cat = tx.last_insert_rowid();
+    let placeholder_cat = import_store::insert_placeholder_category(&tx);
 
     // ---------- currencies ----------
     let mut cur_map: HashMap<u32, i64> = HashMap::new();
     let mut national_new: i64 = 0;
     for c in &db.currencies {
-        let _ = tx.execute(
-            "INSERT INTO currencies (name, iso, digits, is_national) VALUES (?1,?2,?3,?4)",
-            params![c.name, c.iso as i64, c.digits as i64, c.national != 0],
-        );
+        let _ = import_store::insert_currency(&tx, &c.name, c.iso as i64, c.digits as i64, c.national != 0);
         let id = tx.last_insert_rowid();
         cur_map.insert(c.id, id);
         if c.national != 0 && national_new == 0 {
@@ -86,17 +62,13 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
         stats.currencies += 1;
     }
     if national_new == 0
-        && let Ok(id) = tx.query_row("SELECT id FROM currencies ORDER BY id LIMIT 1", [], |r| r.get::<_, i64>(0))
+        && let Some(id) = import_store::first_currency_id(&tx)
     {
         national_new = id;
     }
     // у операций внешний ключ на currencies: без валюты заливка не пройдёт
     if national_new == 0 {
-        let _ = tx.execute(
-            "INSERT INTO currencies (name, iso, digits, is_national) VALUES ('Рубли', 643, 2, 1)",
-            [],
-        );
-        national_new = tx.last_insert_rowid();
+        national_new = import_store::insert_default_rubles(&tx);
     }
 
     // ---------- rates ----------
@@ -106,56 +78,42 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
         if date.is_empty() || r.national <= 0.0 {
             continue;
         }
-        let _ = tx.execute(
-            "INSERT INTO rates (date, currency_id, amount) VALUES (?1,?2,?3)",
-            params![date, cur, r.national],
-        );
+        import_store::insert_rate_simple(&tx, &date, cur, r.national);
         stats.rates += 1;
     }
 
     // ---------- accounts ----------
     let mut acc_map: HashMap<u32, i64> = HashMap::new();
     for a in &db.accounts {
-        let _ = tx.execute(
-            "INSERT INTO accounts (name, currency_id, open_date, open_sum, parent_id) VALUES (?1,?2,'',0,0)",
-            params![a.name, national_new],
-        );
-        acc_map.insert(a.id, tx.last_insert_rowid());
+        acc_map.insert(a.id, import_store::insert_account_dx(&tx, &a.name, national_new));
         stats.accounts += 1;
     }
 
     // ---------- categories ----------
     let mut cat_map: HashMap<u32, i64> = HashMap::new();
     for c in &db.categories {
-        let _ = tx.execute(
-            "INSERT INTO categories (name, parent_id, direction) VALUES (?1,0,0)",
-            params![c.name],
-        );
-        cat_map.insert(c.id, tx.last_insert_rowid());
+        cat_map.insert(c.id, import_store::insert_category_simple(&tx, &c.name));
         stats.categories += 1;
     }
 
     // ---------- destinations ----------
     let mut dst_map: HashMap<u32, i64> = HashMap::new();
     for d in &db.destinations {
-        let _ = tx.execute("INSERT INTO destinations (name) VALUES (?1)", params![d.name]);
-        dst_map.insert(d.id, tx.last_insert_rowid());
+        dst_map.insert(d.id, import_store::insert_named_simple(&tx, "destinations", &d.name));
         stats.destinations += 1;
     }
 
     // ---------- addresses ----------
     let mut addr_map: HashMap<u32, i64> = HashMap::new();
     for a in &db.addresses {
-        let _ = tx.execute("INSERT INTO addresses (name) VALUES (?1)", params![a.name]);
-        addr_map.insert(a.id, tx.last_insert_rowid());
+        addr_map.insert(a.id, import_store::insert_named_simple(&tx, "addresses", &a.name));
         stats.addresses += 1;
     }
 
     // ---------- flags ----------
     let mut flag_map: HashMap<u32, i64> = HashMap::new();
     for f in &db.flags {
-        let _ = tx.execute("INSERT INTO flags (name) VALUES (?1)", params![f.name]);
-        flag_map.insert(f.id, tx.last_insert_rowid());
+        flag_map.insert(f.id, import_store::insert_named_simple(&tx, "flags", &f.name));
         stats.flags += 1;
     }
 
@@ -174,12 +132,9 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
         let sum = op.money.abs();
         let income = op.money >= 0.0;
         let date = dx_date(op.date_raw);
-        let _ = tx.execute(
-            "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, op_type, group_id) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1,'',0,0,0)",
-            params![date, acc, cat, dst, addr, op.contents, op.notes, sum, national_new, income],
+        let new_id = import_store::insert_operation_dx(
+            &tx, &date, acc, cat, dst, addr, &op.contents, &op.notes, sum, national_new, income,
         );
-        let new_id = tx.last_insert_rowid();
         op_map.insert(op.id, new_id);
         if op.parent_id > 0 {
             pending_parent.push((new_id, op.parent_id));
@@ -188,10 +143,7 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
     }
     for (new_id, parent) in pending_parent {
         if let Some(&new_parent) = op_map.get(&parent) {
-            let _ = tx.execute(
-                "UPDATE operations SET group_id = ?1 WHERE id = ?2",
-                params![new_parent, new_id],
-            );
+            import_store::set_group_id(&tx, new_parent, new_id);
         }
     }
 
@@ -200,10 +152,7 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
         let (Some(&op), Some(&fl)) = (op_map.get(&l.op_id), flag_map.get(&l.flag_id)) else {
             continue;
         };
-        let _ = tx.execute(
-            "INSERT OR IGNORE INTO operation_flags (operation_id, flag_id) VALUES (?1,?2)",
-            params![op, fl],
-        );
+        let _ = import_store::insert_op_flag(&tx, op, fl);
         stats.op_flags += 1;
     }
 
@@ -230,9 +179,7 @@ pub fn import_dx_dialog(ui: &MainWindow) {
         }
     };
 
-    let existing: i64 = conn
-        .query_row("SELECT COUNT(*) FROM operations", [], |r| r.get(0))
-        .unwrap_or(0);
+    let existing = import_store::count_operations(&conn);
     if existing > 0 {
         let answer = rfd::MessageDialog::new()
             .set_title("Импорт из Декарт 98")

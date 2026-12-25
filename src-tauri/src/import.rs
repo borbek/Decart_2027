@@ -12,11 +12,12 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::Connection;
 
-use crate::db::{open_db, ExecLogger};
+use crate::db::open_db;
 use crate::helpers::{parse_date_rus, parse_f64};
 use crate::menus::info_dialog;
+use crate::store::import as import_store;
 use crate::MainWindow;
 
 // ---------- ImportStats ----------
@@ -159,116 +160,28 @@ fn flush_record(
     fields.clear();
 }
 
-// ---------- clear_data ----------
-/// Чистит всё, что приходит из файла. Порядок — от зависимых таблиц к
-/// справочникам, чтобы не нарушать внешние ключи.
-fn clear_data(tx: &Transaction<'_>) -> Result<(), String> {
-    for sql in [
-        "DELETE FROM operation_flags",
-        "DELETE FROM operations",
-        "DELETE FROM rates",
-        "DELETE FROM accounts",
-        "DELETE FROM categories",
-        "DELETE FROM destinations",
-        "DELETE FROM addresses",
-        "DELETE FROM flags",
-        "DELETE FROM currencies",
-    ] {
-        tx.execute_logged(sql, []).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-// ---------- national_currency ----------
-/// Национальная валюта (подставляется, когда у записи валюта не указана).
-fn national_currency(tx: &Transaction<'_>) -> i64 {
-    tx.query_row(
-        "SELECT id FROM currencies WHERE is_national = 1 ORDER BY id LIMIT 1",
-        [],
-        |r| r.get(0),
-    )
-    .or_else(|_| {
-        tx.query_row("SELECT id FROM currencies ORDER BY id LIMIT 1", [], |r| {
-            r.get(0)
-        })
-    })
-    .unwrap_or(0)
-}
-
 // ---------- ensure_category ----------
 /// Служебная категория «(не указана)»: `operations.category_id` объявлен
 /// внешним ключом, поэтому нулевой id недопустим.
-fn ensure_category(tx: &Transaction<'_>, cache: &mut Option<i64>) -> i64 {
+fn ensure_category(conn: &Connection, cache: &mut Option<i64>) -> i64 {
     if let Some(id) = *cache {
         return id;
     }
-    let existing = tx
-        .query_row(
-            "SELECT id FROM categories WHERE name = '(не указана)' LIMIT 1",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .ok();
-    let id = match existing {
-        Some(id) => id,
-        None => {
-            tx.execute_logged(
-                "INSERT INTO categories (name, parent_id, direction) VALUES ('(не указана)', 0, 0)",
-                [],
-            )
-            .ok();
-            tx.last_insert_rowid()
-        }
-    };
+    let id = import_store::ensure_placeholder_category(conn);
     *cache = Some(id);
     id
 }
 
 // ---------- ensure_account ----------
 /// Служебный счёт «(не указан)»: операция без счёта не должна ронять импорт.
-fn ensure_account(tx: &Transaction<'_>, cache: &mut Option<i64>) -> i64 {
+fn ensure_account(conn: &Connection, cache: &mut Option<i64>) -> i64 {
     if let Some(id) = *cache {
         return id;
     }
-    let cur = national_currency(tx);
-    tx.execute_logged(
-        "INSERT INTO accounts (name, currency_id, open_date, open_sum) VALUES ('(не указан)', ?1, '', 0)",
-        params![cur],
-    )
-    .ok();
-    let id = tx.last_insert_rowid();
+    let cur = import_store::national_currency(conn);
+    let id = import_store::ensure_placeholder_account(conn, cur);
     *cache = Some(id);
     id
-}
-
-// ---------- get_or_create_named ----------
-/// Возвращает id записи справочника по имени, создавая её при отсутствии.
-fn get_or_create_named(tx: &Transaction<'_>, table: &str, name: &str) -> Result<i64, String> {
-    let select = format!("SELECT id FROM {table} WHERE name = ?1 LIMIT 1");
-    if let Ok(id) = tx.query_row(&select, params![name], |r| r.get::<_, i64>(0)) {
-        return Ok(id);
-    }
-    let insert = format!("INSERT INTO {table} (name) VALUES (?1)");
-    tx.execute_logged(&insert, params![name])
-        .map_err(|e| e.to_string())?;
-    Ok(tx.last_insert_rowid())
-}
-
-// ---------- apply_parents ----------
-/// Проставляет parent_id по карте «старый id → новый id».
-fn apply_parents(
-    tx: &Transaction<'_>,
-    table: &str,
-    pairs: &[(i64, i64)],
-    map: &HashMap<i64, i64>,
-) -> Result<(), String> {
-    let sql = format!("UPDATE {table} SET parent_id = ?1 WHERE id = ?2");
-    for (child, old_parent) in pairs {
-        if let Some(p) = map.get(old_parent) {
-            let _ = tx.execute_logged(&sql, params![p, child]);
-        }
-    }
-    Ok(())
 }
 
 // ---------- import_dxt ----------
@@ -284,7 +197,7 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
 
     let mut stats = ImportStats::default();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    clear_data(&tx)?;
+    import_store::clear_data(&tx)?;
 
     let mut cur_by_id: HashMap<i64, i64> = HashMap::new();
     let mut cur_by_iso: HashMap<i64, i64> = HashMap::new();
@@ -294,13 +207,8 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
         let Some(name) = r.get("NAME") else { continue };
         let iso = r.int("CURRENCY_ISO");
         let digits = r.int("CURRENCY_DIGITS");
-        let national = i64::from(r.int("CURRENCY_NATIONAL") != 0);
-        tx.execute_logged(
-            "INSERT INTO currencies (name, iso, digits, is_national) VALUES (?1, ?2, ?3, ?4)",
-            params![name, iso, digits, national],
-        )
-        .map_err(|e| e.to_string())?;
-        let new = tx.last_insert_rowid();
+        let national = r.int("CURRENCY_NATIONAL") != 0;
+        let new = import_store::insert_currency(&tx, name, iso, digits, national)?;
         cur_by_id.insert(r.id(), new);
         if iso > 0 {
             cur_by_iso.entry(iso).or_insert(new);
@@ -318,13 +226,10 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
             .get(&r.int("ACCOUNT_CURRENCY_ID"))
             .copied()
             .or_else(|| cur_by_iso.get(&r.int("ACCOUNT_CURRENCY_ISO")).copied())
-            .unwrap_or_else(|| national_currency(&tx));
-        tx.execute_logged(
-            "INSERT INTO accounts (name, currency_id, open_date, open_sum) VALUES (?1, ?2, ?3, ?4)",
-            params![name, cur, r.text("ACCOUNT_OPEN_DATE"), r.num("ACCOUNT_OPEN_SUM")],
-        )
-        .map_err(|e| e.to_string())?;
-        let new = tx.last_insert_rowid();
+            .unwrap_or_else(|| import_store::national_currency(&tx));
+        let new = import_store::insert_account_import(
+            &tx, name, cur, &r.text("ACCOUNT_OPEN_DATE"), r.num("ACCOUNT_OPEN_SUM"),
+        )?;
         acc_map.insert(r.id(), new);
         if r.int("PARENT_ID") > 0 {
             acc_parents.push((new, r.int("PARENT_ID")));
@@ -342,12 +247,7 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
         } else {
             r.int("TAG")
         };
-        tx.execute_logged(
-            "INSERT INTO categories (name, parent_id, direction) VALUES (?1, 0, ?2)",
-            params![name, direction],
-        )
-        .map_err(|e| e.to_string())?;
-        let new = tx.last_insert_rowid();
+        let new = import_store::insert_category_import(&tx, name, direction)?;
         cat_map.insert(r.id(), new);
         if r.int("PARENT_ID") > 0 {
             cat_parents.push((new, r.int("PARENT_ID")));
@@ -360,7 +260,7 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
     let mut dst_parents: Vec<(i64, i64)> = Vec::new();
     for r in records.iter().filter(|r| r.table == "DESTINATIONS") {
         let Some(name) = r.get("NAME") else { continue };
-        let new = get_or_create_named(&tx, "destinations", name)?;
+        let new = import_store::get_or_create_named(&tx, "destinations", name)?;
         dst_map.insert(r.id(), new);
         if r.int("PARENT_ID") > 0 {
             dst_parents.push((new, r.int("PARENT_ID")));
@@ -372,7 +272,7 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
     let mut adr_parents: Vec<(i64, i64)> = Vec::new();
     for r in records.iter().filter(|r| r.table == "ADDRESSES") {
         let Some(name) = r.get("NAME") else { continue };
-        let new = get_or_create_named(&tx, "addresses", name)?;
+        let new = import_store::get_or_create_named(&tx, "addresses", name)?;
         adr_map.insert(r.id(), new);
         if r.int("PARENT_ID") > 0 {
             adr_parents.push((new, r.int("PARENT_ID")));
@@ -386,22 +286,7 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
         let Some(name) = r.get("NAME") else { continue };
         let icon = r.int("FLAG_CLASS").rem_euclid(12);
         let color = r.int("FLAG_COLOR").rem_euclid(13);
-        let existing = tx
-            .query_row("SELECT id FROM flags WHERE name = ?1", params![name], |r| {
-                r.get::<_, i64>(0)
-            })
-            .ok();
-        let new = match existing {
-            Some(id) => id,
-            None => {
-                tx.execute_logged(
-                    "INSERT INTO flags (name, icon, color, notes) VALUES (?1, ?2, ?3, '')",
-                    params![name, icon, color],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.last_insert_rowid()
-            }
-        };
+        let new = import_store::insert_flag_import(&tx, name, icon, color)?;
         flag_map.insert(r.id(), new);
         stats.flags += 1;
     }
@@ -416,11 +301,7 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
             continue;
         }
         let nominal = r.int("RATE_FOREIGN").max(1);
-        tx.execute_logged(
-            "INSERT INTO rates (date, currency_id, amount, nominal) VALUES (?1, ?2, ?3, ?4)",
-            params![date, cur, r.num("RATE_NATIONAL"), nominal],
-        )
-        .map_err(|e| e.to_string())?;
+        import_store::insert_rate_import(&tx, &date, cur, r.num("RATE_NATIONAL"), nominal)?;
         stats.rates += 1;
     }
 
@@ -457,27 +338,22 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
         let cur = cur_by_iso
             .get(&r.int("OPERATION_CURRENCY_ISO"))
             .copied()
-            .unwrap_or_else(|| national_currency(&tx));
+            .unwrap_or_else(|| import_store::national_currency(&tx));
         let is_income = i64::from(r.int("OPERATION_CATEGORY_TYPE") == 1);
 
-        tx.execute_logged(
-            "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, sum, currency_id, is_income, is_confirmed, periodicity, interval, op_type, group_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, '', 0, 0, 0)",
-            params![
-                date,
-                acc,
-                cat,
-                dst,
-                adr,
-                r.text("OPERATION_CONTENTS"),
-                r.text("NOTES"),
-                r.num("OPERATION_SUM").abs(),
-                cur,
-                is_income
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        let new_id = tx.last_insert_rowid();
+        let new_id = import_store::insert_operation_import(
+            &tx,
+            &date,
+            acc,
+            cat,
+            dst,
+            adr,
+            &r.text("OPERATION_CONTENTS"),
+            &r.text("NOTES"),
+            r.num("OPERATION_SUM").abs(),
+            cur,
+            is_income,
+        )?;
 
         let old_id = r.id();
         op_map.insert(old_id, new_id);
@@ -500,10 +376,7 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
         }
         let g = *ids.iter().min().unwrap_or(&0);
         for id in ids {
-            let _ = tx.execute_logged(
-                "UPDATE operations SET group_id = ?1 WHERE id = ?2",
-                params![g, id],
-            );
+            import_store::set_group_id(&tx, g, *id);
         }
         stats.groups += 1;
     }
@@ -515,32 +388,20 @@ pub fn import_dxt(conn: &mut Connection, path: &Path) -> Result<ImportStats, Str
         let (Some(op), Some(fl)) = (op, fl) else {
             continue;
         };
-        if tx
-            .execute_logged(
-                "INSERT OR IGNORE INTO operation_flags (operation_id, flag_id) VALUES (?1, ?2)",
-                params![op, fl],
-            )
-            .is_ok()
-        {
+        if import_store::insert_op_flag(&tx, op, fl) {
             stats.op_flags += 1;
         }
     }
 
     // Метка «Операция не подтверждена» снимает подтверждение — так это
     // работало в оригинале (совет дня №63).
-    tx.execute_logged(
-        "UPDATE operations SET is_confirmed = 0 WHERE id IN ( \
-             SELECT of.operation_id FROM operation_flags of JOIN flags f ON f.id = of.flag_id \
-             WHERE f.name = 'Операция не подтверждена')",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
+    import_store::unconfirm_flagged(&tx)?;
 
     // ---------- родители справочников ----------
-    apply_parents(&tx, "accounts", &acc_parents, &acc_map)?;
-    apply_parents(&tx, "categories", &cat_parents, &cat_map)?;
-    apply_parents(&tx, "destinations", &dst_parents, &dst_map)?;
-    apply_parents(&tx, "addresses", &adr_parents, &adr_map)?;
+    import_store::apply_parents(&tx, "accounts", &acc_parents, &acc_map)?;
+    import_store::apply_parents(&tx, "categories", &cat_parents, &cat_map)?;
+    import_store::apply_parents(&tx, "destinations", &dst_parents, &dst_map)?;
+    import_store::apply_parents(&tx, "addresses", &adr_parents, &adr_map)?;
 
     tx.commit().map_err(|e| e.to_string())?;
     Ok(stats)
@@ -566,9 +427,7 @@ pub fn import_dxt_dialog(ui: &MainWindow) {
         }
     };
 
-    let existing: i64 = conn
-        .query_row("SELECT COUNT(*) FROM operations", [], |r| r.get(0))
-        .unwrap_or(0);
+    let existing = import_store::count_operations(&conn);
     if existing > 0 {
         let answer = rfd::MessageDialog::new()
             .set_title("Импорт из Декарт 98")

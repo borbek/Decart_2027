@@ -4,8 +4,32 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Декарт 2027 — Svelte</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #f4f6f9;
+        color: #1f2933;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        font-size: 13px;
+      }
+      #boot {
+        height: 100%;
+        display: grid;
+        place-items: center;
+      }
+      .boot-card {
+        padding: 16px 28px;
+        background: #ffffff;
+        border: 1px solid #c8d0d9;
+        border-radius: 6px;
+        box-shadow: 0 10px 30px rgb(0 0 0 / 14%);
+      }
+    </style>
   </head>
   <body class="style-vega">
+    <div id="boot"><div class="boot-card">Загрузка…</div></div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

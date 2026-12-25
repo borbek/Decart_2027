@@ -7,11 +7,11 @@
 //! последнего начисления, поэтому повторный запуск ничего не дублирует.
 
 use chrono::NaiveDate;
-use rusqlite::{params, Connection};
-use crate::db::ExecLogger;
+use rusqlite::Connection;
 use crate::helpers::{ date_to_key, parse_date_rus, today_rus };
 use crate::params;
 use crate::periodic::add_period;
+use crate::store::interest as interest_store;
 
 // Предел начислений на один счёт за запуск — защита от «вечного» вклада.
 const MAX_PER_ACCOUNT: usize = 200;
@@ -54,81 +54,11 @@ fn days_between(from: &str, to: &str) -> i64 {
     (b - a).num_days().max(0)
 }
 
-// ---------- income_category ----------
-/// Категория «Начисление % (доход)»; создаётся при первом использовании.
-fn income_category(conn: &Connection) -> i64 {
-    if let Ok(id) = conn.query_row("SELECT id FROM categories WHERE name = 'Начисление % (доход)' LIMIT 1", [], |r| r.get(0)) {
-        return id;
-    }
-    let _ = conn.execute_logged(
-        "INSERT INTO categories (name, parent_id, direction) VALUES ('Начисление % (доход)', 0, 0)",
-        [],
-    );
-    conn.last_insert_rowid()
-}
-
-// ---------- Account ----------
-/// Параметры начисления одного счёта.
-struct Account {
-    id: i64,
-    currency_id: i64,
-    open_sum: f64,
-    rate: f64,
-    rate_period: i64,
-    accrue_num: i64,
-    accrue_period: i64,
-    accrue_from: String,
-    accrue_to: String,
-    accrue_last: String,
-}
-
-// ---------- accounts ----------
-/// Счета с включённым начислением процентов и заданной ставкой.
-fn accounts(conn: &Connection) -> Vec<Account> {
-    let Ok(mut st) = conn.prepare(
-        "SELECT id, currency_id, open_sum, interest_rate, rate_period, accrue_num, accrue_period, \
-                accrue_from, accrue_to, accrue_last \
-         FROM accounts WHERE accrue_interest = 1 AND interest_rate > 0 AND accrue_from <> '' ORDER BY id",
-    ) else {
-        return Vec::new();
-    };
-    let rows = st.query_map([], |r| {
-        let num: String = r.get(5)?;
-        Ok(Account {
-            id: r.get(0)?,
-            currency_id: r.get(1)?,
-            open_sum: r.get(2)?,
-            rate: r.get(3)?,
-            rate_period: r.get(4)?,
-            accrue_num: num.trim().parse().unwrap_or(1),
-            accrue_period: r.get(6)?,
-            accrue_from: r.get(7)?,
-            accrue_to: r.get(8)?,
-            accrue_last: r.get(9)?,
-        })
-    });
-    match rows {
-        Ok(iter) => iter.flatten().collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
 // ---------- balance_on ----------
 /// Остаток на счёт на дату: начальная сумма плюс все операции по дату включительно.
-fn balance_on(conn: &Connection, acc: &Account, date: &str) -> f64 {
+fn balance_on(conn: &Connection, acc: &interest_store::AccrualAccount, date: &str) -> f64 {
     let Some(key) = date_to_key(date) else { return acc.open_sum };
-    let ops: f64 = conn
-        .query_row(
-            &format!(
-                "SELECT COALESCE(SUM(CASE WHEN is_income = 1 THEN sum ELSE -sum END), 0) \
-                 FROM operations WHERE account_id = ?1 AND {} <= ?2",
-                crate::helpers::date_key_sql("date")
-            ),
-            params![acc.id, key],
-            |r| r.get(0),
-        )
-        .unwrap_or(0.0);
-    acc.open_sum + ops
+    acc.open_sum + interest_store::ops_sum_on(conn, acc.id, &key)
 }
 
 // ---------- accrue_all ----------
@@ -138,11 +68,11 @@ pub fn accrue_all(conn: &Connection, today: &str) -> usize {
     let Some(today_key) = date_to_key(today).or_else(|| date_to_key(&today_rus())) else { return 0 };
     let mark = params::get_bool(conn, "gen.msg_mark_accrual", false);
     let mark_id = params::get_int(conn, "gen.msg_mark_idx", -1);
-    let category = income_category(conn);
+    let category = interest_store::income_category(conn);
 
     let Ok(tx) = conn.unchecked_transaction() else { return 0 };
     let mut added = 0usize;
-    for acc in accounts(&tx) {
+    for acc in interest_store::accounts(&tx) {
         let mut last = if acc.accrue_last.is_empty() {
             acc.accrue_from.clone()
         } else {
@@ -173,22 +103,14 @@ pub fn accrue_all(conn: &Connection, today: &str) -> usize {
                 0.0
             };
             if amount > 0.0 {
-                let _ = tx.execute_logged(
-                    "INSERT INTO operations (date, account_id, category_id, destination_id, address_id, contents, notes, \
-                        sum, currency_id, is_income, is_confirmed, periodicity, interval, group_id, op_type) \
-                     VALUES (?1,?2,?3,0,0,'Начислены проценты','',?4,?5,1,1,'',0,0,0)",
-                    params![next, acc.id, category, amount, acc.currency_id],
-                );
-                let new_id = tx.last_insert_rowid();
-                if mark && mark_id > 0 {
-                    let _ = tx.execute_logged(
-                        "INSERT OR IGNORE INTO operation_flags (operation_id, flag_id) VALUES (?1, ?2)",
-                        params![new_id, mark_id],
-                    );
+                if let Some(new_id) = interest_store::insert_interest_op(
+                    &tx, &next, acc.id, category, amount, acc.currency_id,
+                ) && mark && mark_id > 0 {
+                    interest_store::add_interest_flag(&tx, new_id, mark_id);
                 }
                 added += 1;
             }
-            let _ = tx.execute_logged("UPDATE accounts SET accrue_last = ?1 WHERE id = ?2", params![next, acc.id]);
+            interest_store::set_accrue_last(&tx, acc.id, &next);
             last = next;
         }
     }
@@ -200,6 +122,7 @@ pub fn accrue_all(conn: &Connection, today: &str) -> usize {
 mod tests {
     use super::*;
     use crate::db::init_db;
+    use rusqlite::params;
 
     fn seeded() -> Connection {
         let conn = Connection::open_in_memory().unwrap();

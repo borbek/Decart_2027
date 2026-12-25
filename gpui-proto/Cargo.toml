@@ -1,0 +1,10 @@
+[package]
+name = "gpui-proto"
+version = "0.1.0"
+edition = "2024"
+description = "Изолированный прототип таблицы операций на GPUI Kit"
+
+[dependencies]
+gpui-kit = "1.1.0"
+rusqlite = { version = "0.40", features = ["bundled"] }
+

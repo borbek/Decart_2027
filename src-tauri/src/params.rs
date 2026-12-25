@@ -5,26 +5,21 @@
 //! читаются при старте и записываются по кнопке «Да»; «Отменить» возвращает
 //! окно к сохранённым значениям.
 
-use std::collections::HashMap;
-use rusqlite::{params, Connection};
-use crate::db::{ open_db, ExecLogger };
+use rusqlite::Connection;
+use crate::db::open_db;
 use crate::MainWindow;
+use crate::store::settings as settings_store;
 
 // ---------- get ----------
 /// Строковое значение параметра (None — ключа нет).
 pub fn get(conn: &Connection, key: &str) -> Option<String> {
-    conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
-        .ok()
+    settings_store::get(conn, key)
 }
 
 // ---------- set ----------
 /// Записывает значение параметра (перезапись по ключу).
 pub fn set(conn: &Connection, key: &str, value: &str) {
-    let _ = conn.execute_logged(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![key, value],
-    );
+    settings_store::set(conn, key, value);
 }
 
 // ---------- get_bool ----------
@@ -53,13 +48,7 @@ pub fn set_bool(conn: &Connection, key: &str, value: bool) {
 pub fn load_into_ui(ui: &MainWindow) {
     let Ok(conn) = open_db() else { return };
     // все параметры читаются одним запросом: ключей много, а строки короткие
-    let mut values: HashMap<String, String> = HashMap::new();
-    if let Ok(mut st) = conn.prepare("SELECT key, value FROM settings")
-        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-        for (k, v) in rows.flatten() {
-            values.insert(k, v);
-        }
-    }
+    let values = settings_store::all(&conn);
     let b = |k: &str, d: bool| values.get(k).map(|v| v == "1").unwrap_or(d);
     let i = |k: &str, d: i64| values.get(k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
     ui.set_gen_show_start(b("gen.show_start", true));

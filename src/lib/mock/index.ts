@@ -315,7 +315,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_help':
 			return settingsHelp();
 		case 'on_settings_cur_selected':
-			return curSelected(num(a.id));
+			return curSelected(num(a.idx));
 		case 'on_settings_cur_field_changed':
 			return {};
 		case 'on_settings_cur_add':
@@ -337,7 +337,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_cur_rate_load':
 			return curRateLoad();
 		case 'on_settings_flag_selected':
-			return flagSelected(num(a.id));
+			return flagSelected(num(a.idx));
 		case 'on_settings_flag_field_changed':
 			return {};
 		case 'on_settings_flag_add':
@@ -349,7 +349,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_flag_delete':
 			return flagDelete();
 		case 'on_settings_bookmark_selected':
-			return bookmarkSelected(num(a.id));
+			return bookmarkSelected(num(a.idx));
 		case 'on_settings_bookmark_name_changed':
 			return renameBookmark();
 		case 'on_settings_bookmark_sort_mode_changed':
@@ -371,7 +371,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_bookmark_cancel':
 			return bookmarkCancel();
 		case 'on_settings_section_selected':
-			return sectionSelected(num(a.id));
+			return sectionSelected(num(a.idx));
 		case 'on_settings_section_name_changed':
 			return renameSection();
 		case 'on_settings_section_filter_settings':
@@ -385,7 +385,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_section_cancel':
 			return sectionCancel();
 		case 'on_settings_acc_selected':
-			return accSelected(num(a.id));
+			return accSelected(num(a.idx));
 		case 'on_settings_acc_field_changed':
 			return {};
 		case 'on_settings_acc_currency_changed':
@@ -410,7 +410,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_acc_cancel':
 			return accCancel();
 		case 'on_settings_cat_selected':
-			return catSelected(num(a.id));
+			return catSelected(num(a.idx));
 		case 'on_settings_cat_field_changed':
 			return {};
 		case 'on_settings_cat_direction_changed':
@@ -424,7 +424,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_cat_cancel':
 			return catCancel();
 		case 'on_settings_dest_selected':
-			return destSelected(num(a.id));
+			return destSelected(num(a.idx));
 		case 'on_settings_dest_field_changed':
 			return {};
 		case 'on_settings_dest_add':
@@ -436,7 +436,7 @@ function dispatch(name: string, a: Record<string, unknown>): Patches {
 		case 'on_settings_dest_cancel':
 			return destCancel();
 		case 'on_settings_addr_selected':
-			return addrSelected(num(a.id));
+			return addrSelected(num(a.idx));
 		case 'on_settings_addr_field_changed':
 			return {};
 		case 'on_settings_addr_add':

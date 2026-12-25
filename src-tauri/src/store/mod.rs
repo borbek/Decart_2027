@@ -9,13 +9,21 @@ pub mod addresses;
 pub mod bookmarks;
 pub mod categories;
 pub mod currencies;
+pub mod debts;
+pub mod declaration;
 pub mod destinations;
 pub mod flags;
+pub mod import;
+pub mod interest;
 pub mod ops;
+pub mod periodic;
 pub mod rates;
+pub mod refs;
 pub mod reports;
 pub mod sections;
+pub mod settings;
 pub mod snapshot;
+pub mod tabs;
 #[cfg(test)]
 mod tests;
 

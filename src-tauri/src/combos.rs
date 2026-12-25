@@ -1,109 +1,55 @@
 //! Декарт 2026 — загрузка списков для комбобоксов.
 //!
 //! Читает справочники (счета, категории, назначения, адресаты, валюты, метки,
-//! родительские категории) и заполняет модели окна.
+//! родительские категории) и заполняет модели окна. SQL — в [`crate::store::refs`].
 
 use crate::ui_model::ListModel;
 use rusqlite::Connection;
 use crate::{ MainWindow, ComboItem, FlagItem };
-use crate::helpers::{ to_ss };
+use crate::helpers::to_ss;
+use crate::store::refs as refs_store;
+
+fn pairs_to_items(rows: Vec<(i64, String)>) -> Vec<ComboItem> {
+    rows.into_iter()
+        .map(|(id, text)| ComboItem { id: id as i32, text: to_ss(&text) })
+        .collect()
+}
 
 // ---------- load_combos ----------
 /// Загружает все справочные списки для комбобоксов диалогов.
 pub fn load_combos(ui: &MainWindow, conn: &Connection) {
-    let accounts: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM accounts ORDER BY name")
-        .unwrap()
-        .query_map([], |r| {
-            Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let accounts = pairs_to_items(refs_store::accounts_combo(conn));
     ui.set_accounts(ListModel::from(accounts));
 
     // Автокатегории (начисление % / возвраты) не показываем в ручном выборе.
-    let categories: Vec<ComboItem> = conn
-        .prepare(
-            "SELECT id, name FROM categories \
-             WHERE name NOT LIKE 'Начисление %' \
-               AND name NOT IN ('Возврат долга', 'Возврат ссуды', 'Приход со счета') \
-             ORDER BY direction, name",
-        )
-        .unwrap()
-        .query_map([], |r| {
-            Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let categories = pairs_to_items(refs_store::categories_combo(conn));
     ui.set_categories(ListModel::from(categories));
 
-    let destinations: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM destinations ORDER BY name")
-        .unwrap()
-        .query_map([], |r| {
-            Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let destinations = pairs_to_items(refs_store::destinations_combo(conn));
     ui.set_destinations(ListModel::from(destinations));
 
-    let addresses: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM addresses ORDER BY name")
-        .unwrap()
-        .query_map([], |r| {
-            Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let addresses = pairs_to_items(refs_store::addresses_combo(conn));
     ui.set_addresses(ListModel::from(addresses));
 
     // национальная валюта показывается первой
-    let currencies: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM currencies ORDER BY is_national DESC, name")
-        .unwrap()
-        .query_map([], |r| {
-            Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let currencies = pairs_to_items(refs_store::currencies_combo(conn));
     ui.set_currencies(ListModel::from(currencies));
 
-    let flags: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM flags ORDER BY name")
-        .unwrap()
-        .query_map([], |r| {
-            Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let flags = pairs_to_items(refs_store::flags_combo(conn));
     ui.set_flags(ListModel::from(flags.to_vec()));
 
-    let flag_items: Vec<FlagItem> = conn
-        .prepare("SELECT id, name, icon, color FROM flags ORDER BY name")
-        .unwrap()
-        .query_map([], |r| {
-            Ok(FlagItem { id: r.get(0)?, name: to_ss(&r.get::<_, String>(1)?), icon: r.get(2)?, color: r.get(3)? })
+    let flag_items: Vec<FlagItem> = refs_store::flag_items(conn)
+        .into_iter()
+        .map(|(id, name, icon, color)| FlagItem {
+            id: id as i32,
+            name: to_ss(&name),
+            icon,
+            color,
         })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+        .collect();
     ui.set_flag_items(ListModel::from(flag_items));
 
     // только корневые категории (parent_id = 0)
-    let parents: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM categories WHERE parent_id = 0 AND direction <> 2 ORDER BY name")
-        .unwrap()
-        .query_map([], |r| {
-            Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let parents = pairs_to_items(refs_store::parent_categories_combo(conn));
     ui.set_parents(ListModel::from(parents));
 }

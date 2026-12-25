@@ -4,11 +4,11 @@
 //! SQL-выборки отчётов — в [`crate::store::reports`]; здесь сборка строк,
 //! столбцов диаграмм, экспорт в CSV/HTML/Word/Excel и печать.
 
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use crate::ui_model::{Color, ListModel};
 use chrono::{Datelike, Timelike};
 use crate::{ MainWindow, ComboItem, ReportSettingsDraft, ReportRow, ChartBar, ChartSlice };
-use crate::db::{ open_db, ExecLogger };
+use crate::db::open_db;
 use crate::helpers::{ angle_point, date_to_key, date_to_rus, days_in_month, f64_to_str, format_amount, national_currency_id, parse_f64, to_ss };
 use crate::menus::{ info_dialog };
 use crate::store::reports as reports_store;
@@ -18,22 +18,17 @@ use crate::store::reports::ReportFilter;
 /// Элементы списка фильтра отчёта по типу: 0 счета, 1 категории,
 /// 2 назначения, 3 адреса, 4 метки.
 fn filter_list(conn: &Connection, t: i32) -> Vec<ComboItem> {
-    let sql = match t {
-        0 => "SELECT id, name FROM accounts ORDER BY name",
-        1 => "SELECT id, name FROM categories ORDER BY name",
-        2 => "SELECT id, name FROM destinations ORDER BY name",
-        3 => "SELECT id, name FROM addresses ORDER BY name",
-        _ => "SELECT id, name FROM flags ORDER BY name",
+    let table = match t {
+        0 => "accounts",
+        1 => "categories",
+        2 => "destinations",
+        3 => "addresses",
+        _ => "flags",
     };
-    let Ok(mut st) = conn.prepare(sql) else { return Vec::new() };
-    st.query_map([], |r| {
-        Ok(ComboItem {
-            id: r.get(0)?,
-            text: to_ss(&r.get::<_, String>(1)?),
-        })
-    })
-    .map(|rows| rows.flatten().collect())
-    .unwrap_or_default()
+    crate::store::refs::simple_ref_rows(conn, table)
+        .into_iter()
+        .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+        .collect()
 }
 
 // ---------- filter_sel / set_filter_sel ----------
@@ -691,11 +686,8 @@ pub fn report_settings_from_str(s: &str) -> Option<ReportSettingsDraft> {
 /// (пункт меню «Отчеты → N Название»).
 pub fn report_open_template(ui: &MainWindow, id: i64) {
     let conn = open_db().unwrap();
-    if let Ok(settings) = conn.query_row(
-        "SELECT settings FROM templates WHERE id = ?1",
-        params![id],
-        |r| r.get::<_, String>(0),
-    ) && let Some(d) = report_settings_from_str(&settings)
+    if let Some(settings) = crate::store::settings::template_settings(&conn, id)
+        && let Some(d) = report_settings_from_str(&settings)
     {
         ui.set_report_draft(d);
     }
@@ -710,14 +702,13 @@ pub fn report_template_action(ui: &MainWindow, action: String) {
         "save" => {
             let d = ui.get_report_draft();
             let name = default_template_name();
-            let _ = conn.execute_logged("INSERT INTO templates (name, settings) VALUES (?1, ?2)",
-                params![name, report_settings_to_str(&d)]);
+            crate::store::settings::template_insert(&conn, &name, &report_settings_to_str(&d));
         }
         "delete" => {
             let idx = ui.get_report_idx_template();
             if idx >= 0
                 && let Some(t) = ui.get_templates().row_data(idx as usize) {
-                    let _ = conn.execute_logged("DELETE FROM templates WHERE id = ?1", params![t.id as i64]);
+                    crate::store::settings::template_delete(&conn, t.id as i64);
                 }
         }
         "new" => {
@@ -729,11 +720,7 @@ pub fn report_template_action(ui: &MainWindow, action: String) {
             let idx = ui.get_report_idx_template();
             if idx >= 0
                 && let Some(t) = ui.get_templates().row_data(idx as usize)
-                    && let Ok(settings) = conn.query_row(
-                        "SELECT settings FROM templates WHERE id = ?1",
-                        params![t.id as i64],
-                        |r| r.get::<_, String>(0),
-                    )
+                    && let Some(settings) = crate::store::settings::template_settings(&conn, t.id as i64)
                         && let Some(d) = report_settings_from_str(&settings) {
                             ui.set_report_draft(d);
                         }
@@ -746,13 +733,10 @@ pub fn report_template_action(ui: &MainWindow, action: String) {
 // ---------- refresh_templates ----------
 /// Перечитывает список шаблонов отчёта из БД в модель UI.
 pub fn refresh_templates(ui: &MainWindow, conn: &Connection) {
-    let tm: Vec<ComboItem> = conn
-        .prepare("SELECT id, name FROM templates ORDER BY name")
-        .unwrap()
-        .query_map([], |r| Ok(ComboItem { id: r.get(0)?, text: to_ss(&r.get::<_, String>(1)?) }))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let tm: Vec<ComboItem> = crate::store::settings::templates_list(conn)
+        .into_iter()
+        .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
+        .collect();
     ui.set_templates(ListModel::from(tm));
 }
 

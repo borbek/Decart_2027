@@ -6,12 +6,13 @@
 use crate::ui_model::ListModel;
 use std::sync::atomic::{ AtomicI32, Ordering };
 use std::sync::Mutex;
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use crate::{ MainWindow, TabInfo, ComboItem, FilterDraft };
-use crate::db::{ open_db, ExecLogger };
+use crate::db::open_db;
 use crate::menus::info_dialog;
 use crate::model::Account;
 use crate::store::{ AccountRepo, BookmarkRepo, Repository };
+use crate::store::tabs as tabs_store;
 use crate::helpers::{ national_currency_id, parse_f64, to_ss, cols_from_str, bookmark_cols, COLS_ACCOUNT };
 use crate::ops::{ load_ops, refresh_after_change };
 
@@ -72,7 +73,7 @@ fn debt_category_ids(conn: &Connection, kind: i64) -> Vec<i32> {
     };
     let mut ids = Vec::new();
     for name in names {
-        if let Ok(id) = conn.query_row("SELECT id FROM categories WHERE name = ?1 LIMIT 1", params![name], |r| r.get::<_, i64>(0)) {
+        if let Some(id) = crate::store::ops::category_id_by_name(conn, name) {
             ids.push(id as i32);
         }
     }
@@ -118,27 +119,11 @@ pub fn active_debt_kind(ui: &MainWindow) -> Option<i64> {
 fn build_tabs(ui: &MainWindow, conn: &Connection) {
     let active_group = ui.get_active_bookmark_group() as i64;
     let accounts: Vec<(i64, String)> = if active_group > 0 {
-        conn.prepare("SELECT id, name FROM accounts WHERE group_id = ?1 ORDER BY name")
-            .unwrap()
-            .query_map(params![active_group], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap_or_default()
+        tabs_store::accounts_by_group(conn, active_group)
     } else {
-        conn.prepare("SELECT id, name FROM accounts WHERE group_id = 0 ORDER BY name")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap_or_default()
+        tabs_store::accounts_without_group(conn)
     };
-    let groups: Vec<(i64, String)> = conn
-        .prepare("SELECT id, name FROM bookmark_groups ORDER BY name")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap_or_default();
+    let groups: Vec<(i64, String)> = tabs_store::bookmark_groups_list(conn);
     let active_group = ui.get_active_bookmark_group() as i64;
     let bookmarks: Vec<(i64, String, bool, i32, i64)> = BOOKMARK_REPO
         .list_for_group(conn, active_group)
@@ -236,17 +221,7 @@ fn build_tabs(ui: &MainWindow, conn: &Connection) {
     } else {
         None
     };
-    let pos_map: std::collections::HashMap<(i64, i64), i64> = conn
-        .prepare("SELECT kind, id, pos FROM tab_order")
-        .ok()
-        .and_then(|mut st| {
-            st.query_map([], |r| {
-                Ok(((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?), r.get::<_, i64>(2)?))
-            })
-            .ok()
-            .map(|rows| rows.filter_map(|x| x.ok()).collect())
-        })
-        .unwrap_or_default();
+    let pos_map: std::collections::HashMap<(i64, i64), i64> = tabs_store::tab_order(conn);
     tabs.sort_by_key(|t| pos_map.get(&tab_key(t)).copied().unwrap_or(i64::MAX));
     if let Some(s) = special {
         tabs.insert(0, s);
@@ -305,49 +280,80 @@ pub fn tab_geometry(idx: i32, x: f32, w: f32) {
 }
 
 // ---------- save_order ----------
+/// Сохраняет порядок перечисленных вкладок, оставляя вкладки вне текущего
+/// вида (скрытые закладки, вкладки других групп) после них — иначе их
+/// позиции терялись бы при перетаскивании внутри группы.
 fn save_order(conn: &Connection, items: &[(i64, i64)]) {
-    let _ = conn.execute_logged("DELETE FROM tab_order", params![]);
-    for (i, (kind, id)) in items.iter().enumerate() {
-        let _ = conn.execute_logged(
-            "INSERT INTO tab_order (kind, id, pos) VALUES (?1, ?2, ?3)",
-            params![kind, id, i as i64],
-        );
-    }
+    let existing = tabs_store::tab_order(conn);
+    let mut merged: Vec<(i64, i64)> = items.to_vec();
+    let mut rest: Vec<((i64, i64), i64)> = existing
+        .into_iter()
+        .filter(|(k, _)| !items.contains(k))
+        .collect();
+    rest.sort_by_key(|(_, pos)| *pos);
+    merged.extend(rest.into_iter().map(|(k, _)| k));
+    tabs_store::save_tab_order(conn, &merged);
+}
+
+// ---------- is_fixed_tab ----------
+/// Вкладки, которые не перетаскиваются: «Все счета» и заголовок открытой
+/// группы (первая вкладка).
+fn is_fixed_tab(t: &TabInfo, idx: usize) -> bool {
+    t.id == -1 || (idx == 0 && t.is_group)
+}
+
+// ---------- move_tab_key ----------
+/// Новый порядок после переноса `key` на позицию `insert_at` среди остальных
+/// (индекс в списке без самой переносимой вкладки).
+fn move_tab_key(current: &[(i64, i64)], key: (i64, i64), insert_at: usize) -> Vec<(i64, i64)> {
+    let mut next: Vec<(i64, i64)> = current.iter().copied().filter(|k| *k != key).collect();
+    next.insert(insert_at.min(next.len()), key);
+    next
 }
 
 // ---------- tab_drag_drop ----------
-/// Перетаскивание с Ctrl: вставляет вкладку from на место под курсором x.
+/// Ручной порядок вкладок: переносит вкладку from на место под курсором x.
+/// Место вставки — число остальных вкладок, чья середина левее курсора.
 pub fn tab_drag_drop(ui: &MainWindow, from: i32, x: f32) {
     let tabs: Vec<TabInfo> = ui.get_tabs().iter().collect();
     if from < 0 || from as usize >= tabs.len() {
         return;
     }
-    if tabs[from as usize].id == -1 {
-        return; // «Все счета» не переносим
+    if is_fixed_tab(&tabs[from as usize], from as usize) {
+        return;
+    }
+    let current: Vec<(i64, i64)> = tabs
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| !is_fixed_tab(t, *i))
+        .map(|(_, t)| tab_key(t))
+        .collect();
+    let key = tab_key(&tabs[from as usize]);
+    if !current.contains(&key) {
+        return;
     }
     let geom = TAB_GEOM.lock().unwrap().clone();
-    let mut order: Vec<(i64, i64)> = Vec::new();
-    let mut target = 0usize;
+    let mut insert_at = 0usize;
     for (i, t) in tabs.iter().enumerate() {
-        if t.id == -1 {
+        if is_fixed_tab(t, i) {
             continue;
+        }
+        let k = tab_key(t);
+        if k == key {
+            continue; // саму переносимую вкладку не считаем
         }
         let (gx, gw) = geom.get(i).copied().unwrap_or((0.0, 0.0));
         if gw > 0.0 && x > gx + gw / 2.0 {
-            target = order.len();
+            insert_at += 1;
         }
-        order.push(tab_key(t));
     }
-    let key = tab_key(&tabs[from as usize]);
-    let Some(old) = order.iter().position(|k| *k == key) else { return };
-    if old == target {
+    let next = move_tab_key(&current, key, insert_at);
+    if next == current {
         return;
     }
-    let moving = order.remove(old);
-    let ins = if target > old { target - 1 } else { target };
-    order.insert(ins.min(order.len()), moving);
-    save_order(&open_db().unwrap(), &order);
-    build_tabs(ui, &open_db().unwrap());
+    let conn = open_db().unwrap();
+    save_order(&conn, &next);
+    build_tabs(ui, &conn);
 }
 
 // ---------- refresh_tabs ----------
@@ -491,7 +497,7 @@ pub fn tab_context(ui: &MainWindow, idx: i32, action: String) {
                 info_dialog(ui, "Закладки", "Скрывать можно только закладки, а не счета.");
                 return;
             }
-            let _ = conn.execute_logged("UPDATE bookmarks SET visible = 1 - visible WHERE id = ?1", params![t.id as i64]);
+            tabs_store::toggle_bookmark_visible(&conn, t.id as i64);
             refresh_tabs(ui, &conn);
         }
         "copy" => {
@@ -527,9 +533,7 @@ pub fn tab_context(ui: &MainWindow, idx: i32, action: String) {
                 let _ = BOOKMARK_REPO.delete(&conn, t.id as i64);
                 refresh_tabs(ui, &conn);
             } else if !t.is_group && t.id > 0 {
-                let n: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM operations WHERE account_id = ?1", params![t.id as i64], |r| r.get(0))
-                    .unwrap_or(0);
+                let n = tabs_store::account_ops_count(&conn, t.id as i64);
                 if n > 0 {
                     info_dialog(ui, "Удаление счёта", &format!("У счёта есть операции ({n}) — удалять нельзя."));
                     return;
@@ -554,13 +558,7 @@ pub fn tab_context(ui: &MainWindow, idx: i32, action: String) {
 /// Заполняет список групп в диалоге выбора группы.
 fn fill_group_items(ui: &MainWindow) {
     let conn = open_db().unwrap();
-    let rows: Vec<(i64, String)> = conn
-        .prepare("SELECT id, name FROM bookmark_groups ORDER BY name")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .filter_map(|x| x.ok())
-        .collect();
+    let rows: Vec<(i64, String)> = tabs_store::bookmark_groups_list(&conn);
     let items: Vec<ComboItem> = rows
         .into_iter()
         .map(|(id, name)| ComboItem { id: id as i32, text: to_ss(&name) })
@@ -603,15 +601,9 @@ pub fn group_pick(ui: &MainWindow, gid: i32) {
         let marks = MARKS.lock().unwrap().clone();
         for (kind, id) in marks {
             if kind == 1 {
-                let _ = conn.execute_logged(
-                    "UPDATE bookmarks SET group_id = ?1 WHERE id = ?2",
-                    params![gid as i64, id],
-                );
+                tabs_store::set_bookmark_group(&conn, gid as i64, id);
             } else if kind == 0 && id > 0 {
-                let _ = conn.execute_logged(
-                    "UPDATE accounts SET group_id = ?1 WHERE id = ?2",
-                    params![gid as i64, id],
-                );
+                tabs_store::set_account_group(&conn, gid as i64, id);
             }
         }
         MARKS.lock().unwrap().clear();
@@ -623,9 +615,9 @@ pub fn group_pick(ui: &MainWindow, gid: i32) {
     let idx = ui.get_group_tab_idx();
     let Some(t) = tabs.get(idx as usize) else { return };
     if t.is_bookmark {
-        let _ = conn.execute_logged("UPDATE bookmarks SET group_id = ?1 WHERE id = ?2", params![gid as i64, t.id as i64]);
+        tabs_store::set_bookmark_group(&conn, gid as i64, t.id as i64);
     } else if !t.is_group && t.id > 0 {
-        let _ = conn.execute_logged("UPDATE accounts SET group_id = ?1 WHERE id = ?2", params![gid as i64, t.id as i64]);
+        tabs_store::set_account_group(&conn, gid as i64, t.id as i64);
     }
     ui.set_group_dialog_visible(false);
     refresh_tabs(ui, &conn);
@@ -640,8 +632,7 @@ pub fn group_create(ui: &MainWindow) {
         return;
     }
     let conn = open_db().unwrap();
-    let _ = conn.execute_logged("INSERT INTO bookmark_groups (name) VALUES (?1)", params![name]);
-    let gid = conn.last_insert_rowid() as i32;
+    let gid = tabs_store::insert_bookmark_group(&conn, name) as i32;
     group_pick(ui, gid);
 }
 
@@ -798,5 +789,25 @@ pub fn toggle_expand(ui: &MainWindow, idx: i32) {
     crate::ops::toggle_group_expanded(row.group_id as i64);
     let conn = open_db().unwrap();
     load_ops(ui, &conn);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_tab_key;
+
+    #[test]
+    fn reorder_moves_tab_forward_and_back() {
+        let cur = vec![(0, 1), (1, 2), (1, 3)];
+        // перенос первой вкладки в конец
+        assert_eq!(move_tab_key(&cur, (0, 1), 2), vec![(1, 2), (1, 3), (0, 1)]);
+        // перенос последней вкладки в начало
+        assert_eq!(move_tab_key(&cur, (1, 3), 0), vec![(1, 3), (0, 1), (1, 2)]);
+        // перенос в середину
+        assert_eq!(move_tab_key(&cur, (0, 1), 1), vec![(1, 2), (0, 1), (1, 3)]);
+        // без изменений (вкладка остаётся на своём месте)
+        assert_eq!(move_tab_key(&cur, (1, 2), 1), cur);
+        // индекс за границей — вставка в конец
+        assert_eq!(move_tab_key(&cur, (0, 1), 99), vec![(1, 2), (1, 3), (0, 1)]);
+    }
 }
 
