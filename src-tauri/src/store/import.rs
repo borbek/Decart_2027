@@ -88,6 +88,15 @@ pub fn insert_default_rubles(conn: &Connection) -> i64 {
     conn.last_insert_rowid()
 }
 
+// ---------- mark_national_currency ----------
+/// Делает выбранную валюту национальной (единственной с is_national = 1).
+pub fn mark_national_currency(conn: &Connection, id: i64) {
+    let _ = conn.execute_logged(
+        "UPDATE currencies SET is_national = CASE WHEN id = ?1 THEN 1 ELSE 0 END",
+        params![id],
+    );
+}
+
 // ---------- ensure_placeholder_category ----------
 /// Служебная категория «(не указана)»: берёт существующую или создаёт.
 pub fn ensure_placeholder_category(conn: &Connection) -> i64 {

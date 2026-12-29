@@ -29,6 +29,12 @@
 
 	const EMPTY = '—';
 
+	// Дерево в списке кодируется отступом и «└ » перед именем;
+	// в ячейку и поиск всегда уходит исходное имя без префикса.
+	function rawLabel(s: string): string {
+		return s.replace(/^(?:\u00a0| )*(?:└\s*)?/, '');
+	}
+
 	const all = $derived((items ?? []).map((i) => i.text));
 
 	// Начальное значение задаётся один раз при открытии попапа:
@@ -36,13 +42,14 @@
 	$effect(() => {
 		text = value;
 		typed = false;
-		active = Math.max(0, all.indexOf(value) + (allowEmpty ? 1 : 0));
+		const idx = all.findIndex((t) => rawLabel(t) === value);
+		active = Math.max(0, idx + (allowEmpty ? 1 : 0));
 	});
 
 	// Пока пользователь не начал печатать, список не фильтруется по исходному значению.
 	const options = $derived.by(() => {
 		const q = typed ? text.trim().toLowerCase() : '';
-		const list = q ? all.filter((t) => t.toLowerCase().includes(q)) : all;
+		const list = q ? all.filter((t) => rawLabel(t).toLowerCase().includes(q)) : all;
 		return allowEmpty ? [EMPTY, ...list] : list;
 	});
 
@@ -52,7 +59,7 @@
 	}
 
 	function choose(v: string) {
-		onpick(v === EMPTY ? '' : v);
+		onpick(v === EMPTY ? '' : rawLabel(v));
 	}
 
 	function commit() {

@@ -328,6 +328,7 @@ fn parse_tagless_first(p: &[u8], db: &mut DecartDb) {
         ("CDataCategory", 1u8),
         ("CDataFlag", 2u8),
         ("CDataDestination", 3u8),
+        ("CDataCardAccount", 4u8),
     ] {
         let needle = cls.as_bytes();
         let mut idx = 0;
@@ -373,6 +374,19 @@ fn parse_tagless_first(p: &[u8], db: &mut DecartDb) {
                         }
                         3 if !db.destinations.iter().any(|a| a.id == id) => {
                             db.destinations.push(Destination { id, name, off, raw });
+                        }
+                        // CDataCardAccount — карточный/наличный счёт, не попавший
+                        // в тег 02 (например «Наличные $»).
+                        4 if !db.accounts.iter().any(|a| a.id == id) => {
+                            db.accounts.push(Account {
+                                id,
+                                name,
+                                tag: 2,
+                                parent_id: parent,
+                                off,
+                                raw,
+                                ..Default::default()
+                            });
                         }
                         _ => {}
                     }
@@ -622,117 +636,237 @@ fn percent_kind(id: u32) -> String {
     }
 }
 
-/// Операции: тег 0D 80. Запись — фиксированная разметка:
-/// +10 acc, +14 card, +18 addr, +22 cat, +26 dest, +30 sum f64, +38 date u32,
-/// строки после +42, parent_id на end-101, section_id на +0x54.
-fn parse_operations(p: &[u8], db: &mut DecartDb) {
-    // известные id разделов для section_id
-    let sec_ids: std::collections::HashSet<u32> =
-        db.sections.iter().map(|s| s.id).collect();
+/// Строки операции (содержимое, примечание): после даты идут 8 служебных
+/// байт, затем `[len][содержание]` и сразу `[len][примечание]`
+/// (пустая строка — len 0).
+fn extract_operation_strings(p: &[u8], from: usize, to: usize) -> (String, String) {
+    let mut contents = String::new();
+    let mut notes = String::new();
+    if from >= to {
+        return (contents, notes);
+    }
+    let l1 = p[from] as usize;
+    let s1 = from + 1;
+    let mut next = s1 + l1;
+    if l1 > 0 && next <= to && printable(&p[s1..next]) {
+        contents = cp1251(&p[s1..next]);
+    }
+    if next < to {
+        let l2 = p[next] as usize;
+        let s2 = next + 1;
+        next = s2 + l2;
+        if l2 > 0 && next <= to && printable(&p[s2..next]) {
+            notes = cp1251(&p[s2..next]);
+        }
+    }
+    (contents, notes)
+}
 
-    let start = ops_start(p);
-    let mut starts: Vec<usize> = Vec::new();
-    let mut i = start;
-    while i + 10 <= p.len() {
-        if p[i + 4] == 0x0D && p[i + 5] == 0x80 && p[i..i + 4] == p[i + 6..i + 10] {
-            starts.push(i);
-            i += 10;
-        } else {
-            i += 1;
+/// Служебная «пустая» операция: сумма 0, нет строк и реквизитов.
+fn is_empty_operation(op: &Operation) -> bool {
+    op.money == 0.0
+        && op.contents.is_empty()
+        && op.notes.is_empty()
+        && op.address_id == 0
+        && op.category_id == 0
+        && op.destination_id == 0
+}
+
+/// Собирает операцию из блока с фиксированной раскладкой, начиная с `fields`:
+#[allow(clippy::too_many_arguments)]
+fn make_operation(
+    p: &[u8],
+    id: u32,
+    fields: usize,
+    end: usize,
+    parent_id: u32,
+    sec_ids: &std::collections::HashSet<u32>,
+    off: usize,
+) -> Operation {
+    let account_id = u32(&p[fields..fields + 4]);
+    let card_id = u32(&p[fields + 4..fields + 8]);
+    let address_id = u32(&p[fields + 8..fields + 12]);
+    let category_id = u32(&p[fields + 12..fields + 16]);
+    let destination_id = u32(&p[fields + 16..fields + 20]);
+    let money = f64le(&p[fields + 20..fields + 28]);
+    let date_raw = u32(&p[fields + 28..fields + 32]);
+    let (contents, notes) = extract_operation_strings(p, fields + 40, end);
+
+    // tag_key: после [C0 01][..., ], u32 на rel+13
+    let mut tag_key = 0u32;
+    if fields + 32 < end
+        && let Some(rel) = find(&p[fields + 32..end.min(fields + 0xF6)], &[0xC0, 0x01], 0)
+    {
+        let base = fields + 32 + rel;
+        if base + 17 <= end {
+            tag_key = u32(&p[base + 13..base + 17]);
         }
     }
 
+    // sdate: ищем u32 в диапазоне 2020.. (0x53..0x60)
+    let mut sdate_raw = 0u32;
+    let scan_end = end.min(fields + 0xF6);
+    let mut k = fields + 20;
+    while k + 4 <= scan_end {
+        let v = u32(&p[k..k + 4]);
+        if (0x5300_0000..=0x6000_0000).contains(&v) {
+            sdate_raw = v;
+        }
+        k += 1;
+    }
+
+    // section_id: шаблон раздела — на +0x54 от начала записи
+    let mut section_id = 0u32;
+    let sec_off = fields + 0x4A;
+    if sec_off + 4 <= end {
+        let s = u32(&p[sec_off..sec_off + 4]);
+        if sec_ids.contains(&s) {
+            section_id = s;
+        }
+    }
+
+    Operation {
+        id,
+        parent_id,
+        section_id,
+        account_id,
+        card_id,
+        address_id,
+        category_id,
+        destination_id,
+        money,
+        date_raw,
+        contents,
+        notes,
+        sdate_raw,
+        tag_key,
+        off,
+        raw: p[off..end.min(off + 0x80)].to_vec(),
+    }
+}
+
+/// Записи операций с заголовком `[id][tag 80][id]`: основной тег 0D 80,
+/// а в части файлов (например MY1.DX) операции лежат с тегом 0B 80.
+fn parse_operation_records(
+    p: &[u8],
+    db: &mut DecartDb,
+    tag: u8,
+    sec_ids: &std::collections::HashSet<u32>,
+    start: usize,
+) {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut i = start;
+    while i + 10 <= p.len() {
+        if p[i + 4] == tag && p[i + 5] == 0x80 && p[i..i + 4] == p[i + 6..i + 10] {
+            let ok = if tag == 0x0B {
+                // В других файлах тег 0B 80 встречается у служебных записей
+                // другого формата — отбираем только операции с известным
+                // счётом, корректной категорией и датой.
+                let acc = u32(&p[i + 10..i + 14]);
+                let cat = u32(&p[i + 22..i + 26]);
+                let date = u32(&p[i + 38..i + 42]);
+                acc != 0
+                    && (600_000_000..=4_000_000_000).contains(&date)
+                    && db.accounts.iter().any(|a| a.id == acc)
+                    && (cat == 0 || db.categories.iter().any(|c| c.id == cat))
+            } else {
+                true
+            };
+            if ok {
+                starts.push(i);
+                i += 10;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
     for (idx, &o) in starts.iter().enumerate() {
-        let end = if idx + 1 < starts.len() { starts[idx + 1] } else { p.len() };
+        let end = if idx + 1 < starts.len() {
+            starts[idx + 1]
+        } else if tag == 0x0B {
+            (o + 165).min(p.len())
+        } else {
+            p.len()
+        };
         if o + 42 > end {
             continue;
         }
         let id = u32(&p[o..o + 4]);
-        let account_id = u32(&p[o + 10..o + 14]);
-        let card_id = u32(&p[o + 14..o + 18]);
-        let address_id = u32(&p[o + 18..o + 22]);
-        let category_id = u32(&p[o + 22..o + 26]);
-        let destination_id = u32(&p[o + 26..o + 30]);
-        let money = f64le(&p[o + 30..o + 38]);
-        let date_raw = u32(&p[o + 38..o + 42]);
-
-        // строки (contents, notes) — len-prefixed cp1251
-        let mut strs: Vec<String> = Vec::new();
-        let mut j = o + 42;
-        let str_end = end.min(o + 300);
-        while j + 1 < str_end {
-            let ln = p[j] as usize;
-            if ln >= 2 && j + 1 + ln <= str_end && printable(&p[j + 1..j + 1 + ln]) {
-                let s = cp1251(&p[j + 1..j + 1 + ln]);
-                if strs.last() != Some(&s) {
-                    strs.push(s);
-                }
-                j += 1 + ln;
-            } else {
-                j += 1;
-            }
+        let is_last = idx + 1 >= starts.len();
+        let parent_id = if tag == 0x0B {
+            if o + 68 <= p.len() { u32(&p[o + 64..o + 68]) } else { 0 }
+        } else if !is_last && end >= o + 101 {
+            u32(&p[end - 101..end - 97])
+        } else {
+            0
+        };
+        let op = make_operation(p, id, o + 10, end, parent_id, sec_ids, o);
+        if is_empty_operation(&op) {
+            continue;
         }
-        let contents = strs.first().cloned().unwrap_or_default();
-        let notes = strs.get(1).cloned().unwrap_or_default();
-
-        // tag_key: после [C0 01][..., ], u32 на rel+13
-        let mut tag_key = 0u32;
-        if let Some(rel) = find(&p[o + 42..end.min(o + 0x100)], &[0xC0, 0x01], 0) {
-            let base = o + 42 + rel;
-            if base + 17 <= end {
-                tag_key = u32(&p[base + 13..base + 17]);
-            }
+        if !db.operations.iter().any(|x| x.id == op.id) {
+            db.operations.push(op);
         }
-
-        // sdate: ищем u32 в диапазоне 2020.. (0x53..0x60)
-        let mut sdate_raw = 0u32;
-        let scan_end = end.min(o + 0x100);
-        let mut k = o + 30;
-        while k + 4 <= scan_end {
-            let v = u32(&p[k..k + 4]);
-            if (0x5300_0000..=0x6000_0000).contains(&v) {
-                sdate_raw = v;
-            }
-            k += 1;
-        }
-
-        // parent_id: end-101
-        let mut parent_id = 0u32;
-        if end >= o + 101 {
-            parent_id = u32(&p[end - 101..end - 97]);
-        }
-
-        // section_id: шаблон раздела — на +0x54
-        let mut section_id = 0u32;
-        if o + 0x58 <= end {
-            let s = u32(&p[o + 0x54..o + 0x58]);
-            if sec_ids.contains(&s) {
-                section_id = s;
-            }
-        }
-
-        db.operations.push(Operation {
-            id,
-            parent_id,
-            section_id,
-            account_id,
-            card_id,
-            address_id,
-            category_id,
-            destination_id,
-            money,
-            date_raw,
-            contents,
-            notes,
-            sdate_raw,
-            tag_key,
-            off: o,
-            raw: p[o..end.min(o + 0x80)].to_vec(),
-        });
     }
 }
 
-/// Связи «операция → флаг»: `[key][0A 80][key][op][flag]` (18 б).
+/// Первый объект сразу после inline-класса `CDataOperation` (без тега):
+/// `[id][acc][card][addr][cat][dest][sum f64][date]...`.
+/// В файле может встречаться подстрока `CDataOperationFlag`, поэтому ищем
+/// именно определение класса с длиной имени 14 и разбираем все совпадения.
+fn parse_first_operation(p: &[u8], db: &mut DecartDb, sec_ids: &std::collections::HashSet<u32>) {
+    let needle = b"CDataOperation";
+    let mut pos = 0usize;
+    while let Some(rel) = find(p, needle, pos) {
+        pos = rel + 1;
+        if rel < 6
+            || p[rel - 6..rel - 2] != [0xFF, 0xFF, 0x00, 0x00]
+            || u16(&p[rel - 2..rel]) as usize != needle.len()
+        {
+            continue;
+        }
+        let obj = rel + needle.len();
+        if obj + 36 > p.len() {
+            continue;
+        }
+        let id = u32(&p[obj..obj + 4]);
+        let acc = u32(&p[obj + 4..obj + 8]);
+        let cat = u32(&p[obj + 16..obj + 20]);
+        let date = u32(&p[obj + 32..obj + 36]);
+        if acc == 0
+            || !(600_000_000..=4_000_000_000).contains(&date)
+            || !db.accounts.iter().any(|a| a.id == acc)
+            || (cat != 0 && !db.categories.iter().any(|c| c.id == cat))
+            || db.operations.iter().any(|op| op.id == id)
+        {
+            continue;
+        }
+        let end = (obj + 159).min(p.len());
+        let op = make_operation(p, id, obj + 4, end, 0, sec_ids, obj);
+        if is_empty_operation(&op) {
+            continue;
+        }
+        db.operations.push(op);
+    }
+}
+
+/// Операции: теги 0D 80 (основной) и 0B 80 (альтернативный), а также
+/// первый объект класса CDataOperation. Запись — фиксированная разметка:
+/// +10 acc, +14 card, +18 addr, +22 cat, +26 dest, +30 sum f64, +38 date u32,
+/// строки после +42, parent_id на end-101 (для 0D), section_id на +0x54.
+fn parse_operations(p: &[u8], db: &mut DecartDb) {
+    let sec_ids: std::collections::HashSet<u32> =
+        db.sections.iter().map(|s| s.id).collect();
+    let start = ops_start(p);
+    parse_operation_records(p, db, 0x0D, &sec_ids, start);
+    parse_operation_records(p, db, 0x0B, &sec_ids, SCAN_START);
+    parse_first_operation(p, db, &sec_ids);
+}
+
+/// Связи «операция → флаг»: `[key][0A 80][key][op][flag]` (18 б),
+/// плюс первый объект inline-класса `CDataOperationFlag`:
+/// `[class id][op][flag][key]`.
 fn parse_op_flags(p: &[u8], db: &mut DecartDb) {
     let mut i = SCAN_START;
     while i + 18 <= p.len() {
@@ -746,6 +880,28 @@ fn parse_op_flags(p: &[u8], db: &mut DecartDb) {
             i += 18;
         } else {
             i += 1;
+        }
+    }
+
+    let needle = b"CDataOperationFlag";
+    let mut pos = 0usize;
+    while let Some(rel) = find(p, needle, pos) {
+        pos = rel + 1;
+        if rel < 6
+            || p[rel - 6..rel - 2] != [0xFF, 0xFF, 0x00, 0x00]
+            || u16(&p[rel - 2..rel]) as usize != needle.len()
+        {
+            continue;
+        }
+        let obj = rel + needle.len();
+        if obj + 16 > p.len() {
+            continue;
+        }
+        let op = u32(&p[obj + 4..obj + 8]);
+        let flag = u32(&p[obj + 8..obj + 12]);
+        let key = u32(&p[obj + 12..obj + 16]);
+        if op != 0 && flag != 0 {
+            db.op_flags.push(OperationFlagLink { key_val: key, op_id: op, flag_id: flag, off: obj });
         }
     }
 }

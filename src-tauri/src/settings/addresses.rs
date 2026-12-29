@@ -150,6 +150,11 @@ pub fn settings_addr_field_changed(ui: &MainWindow, field: String) {
     if field.as_str() == "name" {
         refresh_addr_names(ui);
     }
+    let conn = open_db().unwrap();
+    crate::combos::load_combos(ui, &conn);
+    if field.as_str() == "name" || field.as_str() == "sublevel" || field.as_str() == "belongs-to" {
+        crate::ops::refresh_ops(ui);
+    }
 }
 
 // ---------- settings_addr_add ----------
@@ -197,6 +202,8 @@ pub fn settings_addr_save(ui: &MainWindow) {
         ui.set_settings_addr_select(idx as i32);
         load_addr(ui, &conn, new_id);
     }
+    crate::combos::load_combos(ui, &conn);
+    crate::ops::refresh_ops(ui);
 }
 
 // ---------- settings_addr_delete ----------
@@ -211,5 +218,7 @@ pub fn settings_addr_delete(ui: &MainWindow) {
         let _ = REPO.delete(&conn, d.id as i64);
         ui.set_settings_addr_select(-1);
         refresh_settings_addrs(ui, &conn);
+        crate::combos::load_combos(ui, &conn);
+        crate::ops::refresh_ops(ui);
     }
 }

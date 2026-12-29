@@ -128,6 +128,11 @@ pub fn settings_dest_field_changed(ui: &MainWindow, field: String) {
     if field.as_str() == "name" {
         refresh_dest_names(ui);
     }
+    let conn = open_db().unwrap();
+    crate::combos::load_combos(ui, &conn);
+    if field.as_str() == "name" || field.as_str() == "sublevel" || field.as_str() == "belongs-to" {
+        crate::ops::refresh_ops(ui);
+    }
 }
 
 // ---------- settings_dest_add ----------
@@ -175,6 +180,8 @@ pub fn settings_dest_save(ui: &MainWindow) {
         ui.set_settings_dest_select(idx as i32);
         load_dest(ui, &conn, new_id);
     }
+    crate::combos::load_combos(ui, &conn);
+    crate::ops::refresh_ops(ui);
 }
 
 // ---------- settings_dest_delete ----------
@@ -189,5 +196,7 @@ pub fn settings_dest_delete(ui: &MainWindow) {
         let _ = REPO.delete(&conn, d.id as i64);
         ui.set_settings_dest_select(-1);
         refresh_settings_dests(ui, &conn);
+        crate::combos::load_combos(ui, &conn);
+        crate::ops::refresh_ops(ui);
     }
 }

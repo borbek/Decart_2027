@@ -26,10 +26,29 @@
 	import TipsDialog from '$lib/dialogs/TipsDialog.svelte';
 
 	let error = $state<string | null>(null);
+	const LOAD_STAGES = [
+		'Открываем базу данных…',
+		'Проверяем периодические операции…',
+		'Начисляем проценты…',
+		'Загружаем таблицу операций…',
+		'Почти готово…',
+	];
+	let loadStage = $state(LOAD_STAGES[0]);
 
 	onMount(() => {
 		setErrorHandler((text) => (error = text));
 		void bootstrap();
+	});
+
+	$effect(() => {
+		if (app.ready) return;
+		let i = 0;
+		loadStage = LOAD_STAGES[0];
+		const timer = window.setInterval(() => {
+			i = Math.min(i + 1, LOAD_STAGES.length - 1);
+			loadStage = LOAD_STAGES[i];
+		}, 450);
+		return () => window.clearInterval(timer);
 	});
 </script>
 
@@ -48,7 +67,11 @@
 
 		{#if !app.ready}
 			<div class="loading-overlay">
-				<div class="loading-card">Загрузка…</div>
+				<div class="loading-card">
+					<div class="loading-title">Загрузка</div>
+					<div class="loading-stage">{loadStage}</div>
+					<div class="loading-bar"><span></span></div>
+				</div>
 			</div>
 		{/if}
 

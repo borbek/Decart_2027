@@ -67,6 +67,17 @@ fn reset_acc_draft(ui: &MainWindow) {
 /// Модель счёта из карточки. Поля, редактируемые в других местах
 /// (parent_id, accrue_last, group_id), берутся из существующей записи.
 fn draft_to_account(base: &Account, d: &AccSettingsDraft) -> Account {
+    let accrue_from = if d.accrue_from.trim().is_empty() && d.accrue {
+        if !base.accrue_last.is_empty() {
+            base.accrue_last.clone()
+        } else if !d.open_date.trim().is_empty() {
+            d.open_date.to_string()
+        } else {
+            base.open_date.clone()
+        }
+    } else {
+        d.accrue_from.to_string()
+    };
     Account {
         id: base.id,
         name: d.name.to_string(),
@@ -86,7 +97,7 @@ fn draft_to_account(base: &Account, d: &AccSettingsDraft) -> Account {
         rate_period: d.rate_period as i64,
         accrue_period: d.accrue_period as i64,
         accrue_num: d.accrue_num.to_string(),
-        accrue_from: d.accrue_from.to_string(),
+        accrue_from,
         accrue_to: d.accrue_to.to_string(),
         accrue_last: base.accrue_last.clone(),
         group_id: base.group_id,
@@ -115,7 +126,15 @@ fn load_acc(ui: &MainWindow, conn: &Connection, id: i64) {
             rate_period: a.rate_period as i32,
             accrue_num: to_ss(&a.accrue_num),
             accrue_period: a.accrue_period as i32,
-            accrue_from: to_ss(&a.accrue_from),
+            // «Начислять с»: дата последнего начисления процентов,
+            // иначе явно заданное начало, иначе дата открытия счёта.
+            accrue_from: if !a.accrue_last.is_empty() {
+                to_ss(&a.accrue_last)
+            } else if !a.accrue_from.is_empty() {
+                to_ss(&a.accrue_from)
+            } else {
+                to_ss(&a.open_date)
+            },
             accrue_to: to_ss(&a.accrue_to),
         };
         ui.set_settings_acc_draft(d);
@@ -345,7 +364,11 @@ pub fn settings_acc_save(ui: &MainWindow) {
         rate_period: d.rate_period as i64,
         accrue_period: d.accrue_period as i64,
         accrue_num: d.accrue_num.to_string(),
-        accrue_from: d.accrue_from.to_string(),
+        accrue_from: if d.accrue_from.trim().is_empty() && d.accrue {
+            d.open_date.to_string()
+        } else {
+            d.accrue_from.to_string()
+        },
         accrue_to: d.accrue_to.to_string(),
         ..Account::default()
     };

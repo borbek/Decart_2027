@@ -2,6 +2,7 @@
 	import { appState, send, patch, patchOne } from '$lib/state/store.svelte';
 	import DialogShell from '$lib/components/DialogShell.svelte';
 	import Field from '$lib/components/Field.svelte';
+	import CellDate from '$lib/components/CellDate.svelte';
 	import FlagGlyph from '$lib/components/FlagGlyph.svelte';
 	import { FLAG_COLORS } from '$lib/flags';
 	import type {
@@ -44,35 +45,119 @@
 	function setSection(p: Partial<SectionDraft>) {
 		void patchOne('settingsSectionDraft', { ...section, ...p });
 	}
-	function setAcc(p: Partial<AccSettingsDraft>) {
-		void patchOne('settingsAccDraft', { ...acc, ...p });
+	async function setAcc(p: Partial<AccSettingsDraft>, field?: string) {
+		await patch({ settingsAccDraft: { ...acc, ...p } });
+		if (field && !appState.settingsAccAdding) {
+			await send('on_settings_acc_field_changed', { f: field });
+		}
 	}
-	function setCat(p: Partial<CatSettingsDraft>) {
-		void patchOne('settingsCatDraft', { ...cat, ...p });
+
+	let accReqOpen = $state(true);
+	let accIntOpen = $state(false);
+	let addrReqOpen = $state(false);
+	let accWasCard = $state(false);
+	let accWasAccrue = $state(false);
+	let accDatePop = $state<{ x: number; y: number } | null>(null);
+	let openDatePop = $state<{ x: number; y: number } | null>(null);
+
+	$effect(() => {
+		if (acc.isCard !== accWasCard) {
+			accReqOpen = !acc.isCard;
+			accWasCard = acc.isCard;
+		}
+	});
+	$effect(() => {
+		if (acc.accrue !== accWasAccrue) {
+			accIntOpen = acc.accrue;
+			accWasAccrue = acc.accrue;
+		}
+	});
+
+	function popupPos(e: MouseEvent) {
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		return {
+			x: Math.max(6, Math.min(r.left, window.innerWidth - 310)),
+			y: Math.max(6, Math.min(r.bottom + 4, window.innerHeight - 360)),
+		};
 	}
-	function setDest(p: Partial<DestSettingsDraft>) {
-		void patchOne('settingsDestDraft', { ...dest, ...p });
+	function openAccDate(e: MouseEvent) {
+		e.stopPropagation();
+		openDatePop = null;
+		accDatePop = popupPos(e);
 	}
-	function setAddr(p: Partial<typeof addr>) {
-		void patchOne('settingsAddrDraft', { ...addr, ...p });
+	function pickAccDate(v: string) {
+		accDatePop = null;
+		void setAcc({ accrueFrom: v }, 'accrue-from');
 	}
-	function setCur(p: Partial<CurrencyDraft>) {
-		void patchOne('settingsCurDraft', { ...cur, ...p });
+	function openOpenDate(e: MouseEvent) {
+		e.stopPropagation();
+		accDatePop = null;
+		openDatePop = popupPos(e);
+	}
+	function pickOpenDate(v: string) {
+		openDatePop = null;
+		void setAcc({ openDate: v }, 'open-date');
+	}
+	async function setCat(p: Partial<CatSettingsDraft>, field?: string) {
+		await patch({ settingsCatDraft: { ...cat, ...p } });
+		if (field && !appState.settingsCatAdding) {
+			await send('on_settings_cat_field_changed', { f: field });
+		}
+	}
+	async function setDest(p: Partial<DestSettingsDraft>, field?: string) {
+		await patch({ settingsDestDraft: { ...dest, ...p } });
+		if (field && !appState.settingsDestAdding) {
+			await send('on_settings_dest_field_changed', { f: field });
+		}
+	}
+	async function setAddr(p: Partial<typeof addr>, field?: string) {
+		await patch({ settingsAddrDraft: { ...addr, ...p } });
+		if (field && !appState.settingsAddrAdding) {
+			await send('on_settings_addr_field_changed', { f: field });
+		}
+	}
+	async function setCur(p: Partial<CurrencyDraft>, field?: string) {
+		await patch({ settingsCurDraft: { ...cur, ...p } });
+		if (field && !appState.settingsCurAdding) {
+			await send('on_settings_cur_field_changed', { f: field });
+		}
+	}
+
+	function nameIndex(items: ComboItem[] | undefined, name: string): number {
+		return (items ?? []).findIndex((c) => c.text === name);
+	}
+	function pickCatParent(i: number) {
+		const name = i >= 0 ? appState.settingsCats[i]?.text ?? '' : '';
+		void setCat({ belongsTo: name }, 'belongs-to');
+	}
+	function pickDestParent(i: number) {
+		const name = i >= 0 ? appState.settingsDests[i]?.text ?? '' : '';
+		void setDest({ belongsTo: name }, 'belongs-to');
+	}
+	function pickAddrParent(i: number) {
+		const name = i >= 0 ? appState.settingsAddrs[i]?.text ?? '' : '';
+		void setAddr({ belongsTo: name }, 'belongs-to');
 	}
 	function setFlag(p: Partial<FlagSettingsDraft>) {
 		void patchOne('settingsFlagDraft', { ...flag, ...p });
 	}
 
-	function pickAccCurrency(i: number) {
+	async function pickAccCurrency(i: number) {
 		const id = appState.currencies[i]?.id ?? 0;
-		void patch({ settingsAccIdxCurrency: i, settingsAccDraft: { ...acc, currencyId: id } });
+		await patch({ settingsAccIdxCurrency: i, settingsAccDraft: { ...acc, currencyId: id } });
+		if (!appState.settingsAccAdding) {
+			await send('on_settings_acc_field_changed', { f: 'currency-id' });
+		}
 	}
-	function pickAccOwner(i: number) {
+	async function pickAccOwner(i: number) {
 		const id = appState.accounts[i]?.id ?? 0;
-		void patch({
+		await patch({
 			settingsAccIdxOwner: i,
-			settingsAccDraft: { ...acc, belongsTo: appState.accounts[i]?.text ?? '' },
+			settingsAccDraft: { ...acc, belongsTo: id > 0 ? String(id) : '' },
 		});
+		if (!appState.settingsAccAdding) {
+			await send('on_settings_acc_field_changed', { f: 'belongs-to' });
+		}
 	}
 </script>
 
@@ -96,6 +181,8 @@
 		{/if}
 	</div>
 {/snippet}
+
+<svelte:window onclick={() => { accDatePop = null; openDatePop = null; }} onkeydown={(e) => { if (e.key === 'Escape') { accDatePop = null; openDatePop = null; } }} />
 
 <DialogShell title="Настройка" width={1060}>
 	<div class="tabs-strip">
@@ -168,49 +255,91 @@
 		{:else if appState.settingsTab === 2}
 			{@render refList(appState.settingsAccs, appState.settingsAccSelect, (i) => void send('on_settings_acc_selected', { idx: i }))}
 			<div class="vsep"></div>
-			<div class="pane-form scroll-y">
+			<div class="pane-form scroll-y acc-pane">
 				<div class="dialog-form">
-					<Field label="Название:"><input class="input" value={acc.name} oninput={(e) => setAcc({ name: e.currentTarget.value })} /></Field>
-					<Field label="Дата открытия:"><input class="input w110" value={acc.openDate} oninput={(e) => setAcc({ openDate: e.currentTarget.value })} /></Field>
-					<Field label="Начальная сумма:"><input class="input w130" value={acc.openSum} oninput={(e) => setAcc({ openSum: e.currentTarget.value })} /></Field>
+					<Field label="Название:"><input class="input" value={acc.name} oninput={(e) => void setAcc({ name: e.currentTarget.value }, 'name')} /></Field>
+					<Field label="Дата открытия:">
+						<div class="inline">
+							<input class="input w110" value={acc.openDate} oninput={(e) => void setAcc({ openDate: e.currentTarget.value }, 'open-date')} />
+							<button class="btn small" type="button" title="Календарь" aria-label="Выбрать дату открытия" onclick={openOpenDate}>▾</button>
+						</div>
+					</Field>
+					<Field label="Начальная сумма:"><input class="input w130" value={acc.openSum} oninput={(e) => void setAcc({ openSum: e.currentTarget.value }, 'open-sum')} /></Field>
 					<Field label="Валюта:">
 						<div class="inline">
-							<select class="input w230" value={appState.settingsAccIdxCurrency} onchange={(e) => pickAccCurrency(Number(e.currentTarget.value))}>
+							<select class="input w230" value={appState.settingsAccIdxCurrency} onchange={(e) => void pickAccCurrency(Number(e.currentTarget.value))}>
 								{#each appState.currencies ?? [] as c, i (c.id)}<option value={i}>{c.text}</option>{/each}
 							</select>
-							<label class="check-row"><input type="checkbox" checked={acc.isCard} onchange={(e) => setAcc({ isCard: e.currentTarget.checked })} />карта</label>
+							<label class="check-row"><input type="checkbox" checked={acc.isCard} onchange={(e) => void setAcc({ isCard: e.currentTarget.checked }, 'is-card')} />карта</label>
 						</div>
 					</Field>
 					<Field label="Относится к:">
-						<select class="input w230" value={appState.settingsAccIdxOwner} onchange={(e) => pickAccOwner(Number(e.currentTarget.value))}>
+						<select class="input w230" disabled={!acc.isCard} value={appState.settingsAccIdxOwner} onchange={(e) => void pickAccOwner(Number(e.currentTarget.value))}>
 							{#each appState.accounts ?? [] as c, i (c.id)}<option value={i}>{c.text}</option>{/each}
 						</select>
 					</Field>
-					<Field label="Примечание:"><input class="input" value={acc.notes} oninput={(e) => setAcc({ notes: e.currentTarget.value })} /></Field>
-					<Field label="Номер счета:"><input class="input" value={acc.number} oninput={(e) => setAcc({ number: e.currentTarget.value })} /></Field>
-					<Field label="корр/с:"><input class="input" value={acc.korr} oninput={(e) => setAcc({ korr: e.currentTarget.value })} /></Field>
-					<Field label="БИК:"><input class="input w140" value={acc.bik} oninput={(e) => setAcc({ bik: e.currentTarget.value })} /></Field>
-					<Field label="Банк:"><input class="input" value={acc.bank} oninput={(e) => setAcc({ bank: e.currentTarget.value })} /></Field>
-					<Field label=" ">
-						<label class="check-row"><input type="checkbox" checked={acc.accrue} onchange={(e) => setAcc({ accrue: e.currentTarget.checked })} />начислять проценты</label>
-					</Field>
-					<Field label="Процентная ставка:">
-						<div class="inline">
-							<input class="input w100" value={acc.rate} oninput={(e) => setAcc({ rate: e.currentTarget.value })} />
-							<select class="input w150" value={acc.ratePeriod} onchange={(e) => setAcc({ ratePeriod: Number(e.currentTarget.value) })}>
-								{#each RATE_PERIODS as p, i (p)}<option value={i}>{p}</option>{/each}
-							</select>
+
+					<div class="acc-section">
+						<button class="acc-toggle" type="button" aria-expanded={accReqOpen} onclick={() => (accReqOpen = !accReqOpen)}>
+							<span class="acc-chev">{accReqOpen ? '▾' : '▸'}</span>
+							<span>Реквизиты</span>
+							{#if acc.isCard}<span class="acc-hint">для карты не используются</span>{/if}
+						</button>
+						{#if accReqOpen}
+							<div class="dialog-form acc-section-body">
+								<Field label="Номер счета:"><input class="input" disabled={acc.isCard} value={acc.number} oninput={(e) => void setAcc({ number: e.currentTarget.value }, 'number')} /></Field>
+								<Field label="корр/с:"><input class="input" disabled={acc.isCard} value={acc.korr} oninput={(e) => void setAcc({ korr: e.currentTarget.value }, 'korr')} /></Field>
+								<Field label="БИК:"><input class="input w140" disabled={acc.isCard} value={acc.bik} oninput={(e) => void setAcc({ bik: e.currentTarget.value }, 'bik')} /></Field>
+								<Field label="Банк:"><input class="input" disabled={acc.isCard} value={acc.bank} oninput={(e) => void setAcc({ bank: e.currentTarget.value }, 'bank')} /></Field>
+							</div>
+						{/if}
+					</div>
+
+					<div class="acc-section">
+						<div class="acc-section-head">
+							<button class="acc-toggle" type="button" aria-expanded={accIntOpen} onclick={() => (accIntOpen = !accIntOpen)}>
+								<span class="acc-chev">{accIntOpen ? '▾' : '▸'}</span>
+								<span>Проценты</span>
+							</button>
+							<label class="check-row"><input type="checkbox" checked={acc.accrue} onchange={(e) => void setAcc({ accrue: e.currentTarget.checked }, 'accrue')} />начислять проценты</label>
 						</div>
-					</Field>
-					<Field label="Период начисления:">
-						<div class="inline">
-							<input class="input w100" value={acc.accrueNum} oninput={(e) => setAcc({ accrueNum: e.currentTarget.value })} />
-							<select class="input w150" value={acc.accruePeriod} onchange={(e) => setAcc({ accruePeriod: Number(e.currentTarget.value) })}>
-								{#each ACCRUE_PERIODS as p, i (p)}<option value={i}>{p}</option>{/each}
-							</select>
-						</div>
-					</Field>
+						{#if accIntOpen}
+							<div class="dialog-form acc-section-body">
+								<Field label="Процентная ставка:">
+									<div class="inline">
+										<input class="input w100" disabled={!acc.accrue} value={acc.rate} oninput={(e) => void setAcc({ rate: e.currentTarget.value }, 'rate')} />
+										<select class="input w150" disabled={!acc.accrue} value={acc.ratePeriod} onchange={(e) => void setAcc({ ratePeriod: Number(e.currentTarget.value) }, 'rate-period')}>
+											{#each RATE_PERIODS as p, i (p)}<option value={i}>{p}</option>{/each}
+										</select>
+									</div>
+								</Field>
+								<Field label="Период начисления:">
+									<div class="inline">
+										<input class="input w100" disabled={!acc.accrue} value={acc.accrueNum} oninput={(e) => void setAcc({ accrueNum: e.currentTarget.value }, 'accrue-num')} />
+										<select class="input w150" disabled={!acc.accrue} value={acc.accruePeriod} onchange={(e) => void setAcc({ accruePeriod: Number(e.currentTarget.value) }, 'accrue-period')}>
+											{#each ACCRUE_PERIODS as p, i (p)}<option value={i}>{p}</option>{/each}
+										</select>
+									</div>
+								</Field>
+								<Field label="Начислять с:">
+									<div class="inline">
+										<input class="input w110" disabled={!acc.accrue} value={acc.accrueFrom} oninput={(e) => void setAcc({ accrueFrom: e.currentTarget.value }, 'accrue-from')} />
+										<button class="btn small" type="button" title="Календарь" aria-label="Выбрать дату начала начисления" disabled={!acc.accrue} onclick={openAccDate}>▾</button>
+									</div>
+								</Field>
+							</div>
+						{/if}
+					</div>
 				</div>
+				<div class="acc-notes">
+					<Field label="Примечание:"><input class="input" value={acc.notes} oninput={(e) => void setAcc({ notes: e.currentTarget.value }, 'notes')} /></Field>
+				</div>
+				{#if accDatePop}
+					<CellDate value={acc.accrueFrom} x={accDatePop.x} y={accDatePop.y} onpick={pickAccDate} onclose={() => (accDatePop = null)} />
+				{/if}
+				{#if openDatePop}
+					<CellDate value={acc.openDate} x={openDatePop.x} y={openDatePop.y} onpick={pickOpenDate} onclose={() => (openDatePop = null)} />
+				{/if}
 			</div>
 			{@render editActions(
 				appState.settingsAccAdding,
@@ -222,18 +351,32 @@
 		{:else if appState.settingsTab === 3}
 			{@render refList(appState.settingsCats, appState.settingsCatSelect, (i) => void send('on_settings_cat_selected', { idx: i }))}
 			<div class="vsep"></div>
-			<div class="pane-form">
+			<div class="pane-form settings-tab-pane">
 				<div class="dialog-form">
-					<Field label="Название:"><input class="input" value={cat.name} oninput={(e) => setCat({ name: e.currentTarget.value })} /></Field>
-					<Field label="Принадлежность:"><input class="input" value={cat.belongsTo} oninput={(e) => setCat({ belongsTo: e.currentTarget.value })} /></Field>
-					<Field label="Примечание:"><input class="input" value={cat.notes} oninput={(e) => setCat({ notes: e.currentTarget.value })} /></Field>
+					<Field label="Название:"><input class="input" value={cat.name} oninput={(e) => void setCat({ name: e.currentTarget.value }, 'name')} /></Field>
+					<label class="check-row">
+						<input type="checkbox" checked={cat.sublevel} onchange={(e) => void setCat({ sublevel: e.currentTarget.checked, ...(e.currentTarget.checked ? {} : { belongsTo: '' }) }, 'sublevel')} />
+						признак подуровня
+					</label>
+					<Field label="Относится к:">
+						<select class="input w260" disabled={!cat.sublevel} value={nameIndex(appState.settingsCats, cat.belongsTo)} onchange={(e) => pickCatParent(Number(e.currentTarget.value))}>
+							<option value={-1}>—</option>
+							{#each appState.settingsCats ?? [] as c, i (c.id)}
+								<option value={i} disabled={c.id === cat.id}>{c.text}</option>
+							{/each}
+						</select>
+					</Field>
 				</div>
-				<label class="check-row"><input type="checkbox" checked={cat.sublevel} onchange={(e) => setCat({ sublevel: e.currentTarget.checked })} />признак подотчетных средств</label>
-				<div class="section-label">Направление</div>
-				<div class="radio-col">
-					{#each ['расходная', 'приходная', 'перевод со счета'] as label, i (label)}
-						<label class="check-row"><input type="radio" name="cat-direction" checked={cat.direction === i} onchange={() => void send('on_settings_cat_direction_changed', { d: i })} />{label}</label>
-					{/each}
+				<div class="section-block">
+					<div class="section-label">Направление</div>
+					<div class="radio-row">
+						{#each ['расходная', 'приходная', 'перевод со счета'] as label, i (label)}
+							<label class="check-row"><input type="radio" name="cat-direction" checked={cat.direction === i} onchange={() => void send('on_settings_cat_direction_changed', { d: i })} />{label}</label>
+						{/each}
+					</div>
+				</div>
+				<div class="notes-bottom">
+					<Field label="Примечание:"><input class="input" value={cat.notes} oninput={(e) => void setCat({ notes: e.currentTarget.value }, 'notes')} /></Field>
 				</div>
 			</div>
 			{@render editActions(
@@ -246,13 +389,25 @@
 		{:else if appState.settingsTab === 5}
 			{@render refList(appState.settingsDests, appState.settingsDestSelect, (i) => void send('on_settings_dest_selected', { idx: i }))}
 			<div class="vsep"></div>
-			<div class="pane-form">
+			<div class="pane-form settings-tab-pane">
 				<div class="dialog-form">
-					<Field label="Название:"><input class="input" value={dest.name} oninput={(e) => setDest({ name: e.currentTarget.value })} /></Field>
-					<Field label="Принадлежность:"><input class="input" value={dest.belongsTo} oninput={(e) => setDest({ belongsTo: e.currentTarget.value })} /></Field>
-					<Field label="Примечание:"><input class="input" value={dest.notes} oninput={(e) => setDest({ notes: e.currentTarget.value })} /></Field>
+					<Field label="Название:"><input class="input" value={dest.name} oninput={(e) => void setDest({ name: e.currentTarget.value }, 'name')} /></Field>
+					<label class="check-row">
+						<input type="checkbox" checked={dest.sublevel} onchange={(e) => void setDest({ sublevel: e.currentTarget.checked, ...(e.currentTarget.checked ? {} : { belongsTo: '' }) }, 'sublevel')} />
+						признак подуровня
+					</label>
+					<Field label="Относится к:">
+						<select class="input w260" disabled={!dest.sublevel} value={nameIndex(appState.settingsDests, dest.belongsTo)} onchange={(e) => pickDestParent(Number(e.currentTarget.value))}>
+							<option value={-1}>—</option>
+							{#each appState.settingsDests ?? [] as c, i (c.id)}
+								<option value={i} disabled={c.id === dest.id}>{c.text}</option>
+							{/each}
+						</select>
+					</Field>
 				</div>
-				<label class="check-row"><input type="checkbox" checked={dest.sublevel} onchange={(e) => setDest({ sublevel: e.currentTarget.checked })} />признак подразделения</label>
+				<div class="notes-bottom">
+					<Field label="Примечание:"><input class="input" value={dest.notes} oninput={(e) => void setDest({ notes: e.currentTarget.value }, 'notes')} /></Field>
+				</div>
 			</div>
 			{@render editActions(
 				appState.settingsDestAdding,
@@ -264,24 +419,46 @@
 		{:else if appState.settingsTab === 4}
 			{@render refList(appState.settingsAddrs, appState.settingsAddrSelect, (i) => void send('on_settings_addr_selected', { idx: i }))}
 			<div class="vsep"></div>
-			<div class="pane-form scroll-y">
+			<div class="pane-form scroll-y settings-tab-pane">
 				<div class="dialog-form">
-					<Field label="Название:"><input class="input" value={addr.name} oninput={(e) => setAddr({ name: e.currentTarget.value })} /></Field>
-					<Field label="Принадлежность:"><input class="input" value={addr.belongsTo} oninput={(e) => setAddr({ belongsTo: e.currentTarget.value })} /></Field>
-					<Field label="Примечание:"><input class="input" value={addr.notes} oninput={(e) => setAddr({ notes: e.currentTarget.value })} /></Field>
-					<Field label="Полное название:"><input class="input" value={addr.fullName} oninput={(e) => setAddr({ fullName: e.currentTarget.value })} /></Field>
-					<Field label="Номер счета:"><input class="input" value={addr.number} oninput={(e) => setAddr({ number: e.currentTarget.value })} /></Field>
-					<Field label="ИНН:"><input class="input w140" value={addr.inn} oninput={(e) => setAddr({ inn: e.currentTarget.value })} /></Field>
-					<Field label="Корр/с:"><input class="input" value={addr.korr} oninput={(e) => setAddr({ korr: e.currentTarget.value })} /></Field>
-					<Field label="БИК:"><input class="input w140" value={addr.bik} oninput={(e) => setAddr({ bik: e.currentTarget.value })} /></Field>
-					<Field label="Банк:"><input class="input" value={addr.bank} oninput={(e) => setAddr({ bank: e.currentTarget.value })} /></Field>
-					<Field label="ОКОНХ:"><input class="input" value={addr.okonh} oninput={(e) => setAddr({ okonh: e.currentTarget.value })} /></Field>
-					<Field label="ОКПО:"><input class="input w140" value={addr.okpo} oninput={(e) => setAddr({ okpo: e.currentTarget.value })} /></Field>
-					<Field label="Юр. адрес:"><input class="input" value={addr.legalAddress} oninput={(e) => setAddr({ legalAddress: e.currentTarget.value })} /></Field>
-					<Field label="Телефон:"><input class="input" value={addr.phone} oninput={(e) => setAddr({ phone: e.currentTarget.value })} /></Field>
-					<Field label="Факс:"><input class="input w140" value={addr.fax} oninput={(e) => setAddr({ fax: e.currentTarget.value })} /></Field>
+					<Field label="Название:"><input class="input" value={addr.name} oninput={(e) => void setAddr({ name: e.currentTarget.value }, 'name')} /></Field>
+					<Field label="Полное название:"><input class="input" value={addr.fullName} oninput={(e) => void setAddr({ fullName: e.currentTarget.value }, 'full-name')} /></Field>
+					<label class="check-row">
+						<input type="checkbox" checked={addr.sublevel} onchange={(e) => void setAddr({ sublevel: e.currentTarget.checked, ...(e.currentTarget.checked ? {} : { belongsTo: '' }) }, 'sublevel')} />
+						признак подуровня
+					</label>
+					<Field label="Относится к:">
+						<select class="input w260" disabled={!addr.sublevel} value={nameIndex(appState.settingsAddrs, addr.belongsTo)} onchange={(e) => pickAddrParent(Number(e.currentTarget.value))}>
+							<option value={-1}>—</option>
+							{#each appState.settingsAddrs ?? [] as c, i (c.id)}
+								<option value={i} disabled={c.id === addr.id}>{c.text}</option>
+							{/each}
+						</select>
+					</Field>
 				</div>
-				<label class="check-row"><input type="checkbox" checked={addr.sublevel} onchange={(e) => setAddr({ sublevel: e.currentTarget.checked })} />признак подразделения</label>
+				<div class="acc-section">
+					<button class="acc-toggle" type="button" aria-expanded={addrReqOpen} onclick={() => (addrReqOpen = !addrReqOpen)}>
+						<span class="acc-chev">{addrReqOpen ? '▾' : '▸'}</span>
+						<span>Реквизиты</span>
+					</button>
+					{#if addrReqOpen}
+						<div class="req-grid acc-section-body">
+							<Field label="Номер счета:"><input class="input" value={addr.number} oninput={(e) => void setAddr({ number: e.currentTarget.value }, 'number')} /></Field>
+							<Field label="ИНН:"><input class="input" value={addr.inn} oninput={(e) => void setAddr({ inn: e.currentTarget.value }, 'inn')} /></Field>
+							<Field label="Корр/с:"><input class="input" value={addr.korr} oninput={(e) => void setAddr({ korr: e.currentTarget.value }, 'korr')} /></Field>
+							<Field label="БИК:"><input class="input" value={addr.bik} oninput={(e) => void setAddr({ bik: e.currentTarget.value }, 'bik')} /></Field>
+							<Field label="Банк:"><input class="input" value={addr.bank} oninput={(e) => void setAddr({ bank: e.currentTarget.value }, 'bank')} /></Field>
+							<Field label="ОКОНХ:"><input class="input" value={addr.okonh} oninput={(e) => void setAddr({ okonh: e.currentTarget.value }, 'okonh')} /></Field>
+							<Field label="ОКПО:"><input class="input" value={addr.okpo} oninput={(e) => void setAddr({ okpo: e.currentTarget.value }, 'okpo')} /></Field>
+							<Field label="Юр. адрес:"><input class="input" value={addr.legalAddress} oninput={(e) => void setAddr({ legalAddress: e.currentTarget.value }, 'legal-address')} /></Field>
+							<Field label="Телефон:"><input class="input" value={addr.phone} oninput={(e) => void setAddr({ phone: e.currentTarget.value }, 'phone')} /></Field>
+							<Field label="Факс:"><input class="input" value={addr.fax} oninput={(e) => void setAddr({ fax: e.currentTarget.value }, 'fax')} /></Field>
+						</div>
+					{/if}
+				</div>
+				<div class="notes-bottom">
+					<Field label="Примечание:"><input class="input" value={addr.notes} oninput={(e) => void setAddr({ notes: e.currentTarget.value }, 'notes')} /></Field>
+				</div>
 			</div>
 			{@render editActions(
 				appState.settingsAddrAdding,
@@ -293,31 +470,29 @@
 		{:else if appState.settingsTab === 6}
 			{@render refList(appState.settingsCurList, appState.settingsCurSelect, (i) => void send('on_settings_cur_selected', { idx: i }), 240)}
 			<div class="vsep"></div>
-			<div class="pane-form scroll-y">
+			<div class="pane-form scroll-y settings-tab-pane">
 				<div class="dialog-form">
-					<Field label="Название:"><input class="input" value={cur.name} oninput={(e) => setCur({ name: e.currentTarget.value })} /></Field>
+					<Field label="Название:"><input class="input" value={cur.name} oninput={(e) => void setCur({ name: e.currentTarget.value }, 'name')} /></Field>
 					<Field label="Обозначение:">
 						<div class="inline">
-							<input class="input w160" value={cur.symbol} oninput={(e) => setCur({ symbol: e.currentTarget.value })} />
+							<input class="input w160" value={cur.symbol} oninput={(e) => void setCur({ symbol: e.currentTarget.value }, 'symbol')} />
 							<span>ISO</span>
-							<input class="input w100" value={cur.iso} oninput={(e) => setCur({ iso: e.currentTarget.value })} />
+							<input class="input w100" value={cur.iso} oninput={(e) => void setCur({ iso: e.currentTarget.value }, 'iso')} />
 							<span>знаков</span>
-							<input class="input w90" value={cur.digits} oninput={(e) => setCur({ digits: e.currentTarget.value })} />
+							<input class="input w90" value={cur.digits} oninput={(e) => void setCur({ digits: e.currentTarget.value }, 'digits')} />
 						</div>
 					</Field>
-					<Field label="Примечание:"><input class="input" value={cur.notes} oninput={(e) => setCur({ notes: e.currentTarget.value })} /></Field>
 				</div>
 				<div class="check-col">
-					<label class="check-row"><input type="checkbox" checked={cur.disabled} onchange={(e) => setCur({ disabled: e.currentTarget.checked })} />не использовать</label>
-					<label class="check-row"><input type="checkbox" checked={cur.isNational} onchange={(e) => setCur({ isNational: e.currentTarget.checked })} />национальная валюта</label>
-					<label class="check-row"><input type="checkbox" checked={cur.denominate} onchange={(e) => setCur({ denominate: e.currentTarget.checked })} />деноминировать</label>
+					<label class="check-row"><input type="checkbox" checked={cur.disabled} onchange={(e) => void setCur({ disabled: e.currentTarget.checked }, 'disabled')} />не использовать</label>
+					<label class="check-row"><input type="checkbox" checked={cur.isNational} onchange={(e) => void setCur({ isNational: e.currentTarget.checked }, 'is-national')} />национальная валюта</label>
+					<label class="check-row"><input type="checkbox" checked={cur.denominate} onchange={(e) => void setCur({ denominate: e.currentTarget.checked }, 'denominate')} />деноминировать</label>
 				</div>
 
 				<div class="inline">
 					<label class="check-row"><input type="checkbox" checked={appState.settingsRates} onchange={(e) => void send('on_settings_rates_toggled', { v: e.currentTarget.checked })} />курс валюты</label>
 					<button class="btn small" onclick={() => void send('on_settings_cur_rate_add')}>Добавить</button>
 					<button class="btn small" onclick={() => void send('on_settings_cur_rate_delete')}>Удалить</button>
-					<button class="btn small" onclick={() => void send('on_settings_cur_rate_load')}>Загрузить</button>
 				</div>
 
 				<table class="mini-table">
@@ -333,15 +508,18 @@
 					</tbody>
 				</table>
 				<div class="muted tiny">{appState.settingsCurStatus}</div>
-
-				<div class="inline">
-					<button class="btn small" disabled={appState.settingsCurAdding} onclick={() => void send('on_settings_cur_add')}>Добавить...</button>
-					<button class="btn small" disabled={appState.settingsCurAdding} onclick={() => void send('on_settings_cur_delete')}>Удалить...</button>
-					{#if appState.settingsCurAdding}
-						<button class="btn small primary" onclick={() => void send('on_settings_cur_save')}>Сохранить</button>
-						<button class="btn small" onclick={() => void send('on_settings_cur_cancel')}>Не сохранять</button>
-					{/if}
+				<div class="notes-bottom">
+					<Field label="Примечание:"><input class="input" value={cur.notes} oninput={(e) => void setCur({ notes: e.currentTarget.value }, 'notes')} /></Field>
 				</div>
+			</div>
+			<div class="edit-actions">
+				<button class="btn block" disabled={appState.settingsCurRateLoading} onclick={() => void send('on_settings_cur_rate_load')}>Загрузить</button>
+				<button class="btn block" disabled={appState.settingsCurAdding} onclick={() => void send('on_settings_cur_add')}>Добавить...</button>
+				<button class="btn block" disabled={appState.settingsCurAdding} onclick={() => void send('on_settings_cur_delete')}>Удалить...</button>
+				{#if appState.settingsCurAdding}
+					<button class="btn primary block" onclick={() => void send('on_settings_cur_save')}>Сохранить</button>
+					<button class="btn block" onclick={() => void send('on_settings_cur_cancel')}>Не сохранять</button>
+				{/if}
 			</div>
 		{:else if appState.settingsTab === 7}
 			{@render refList(appState.settingsFlags, appState.settingsFlagSelect, (i) => void send('on_settings_flag_selected', { idx: i }))}

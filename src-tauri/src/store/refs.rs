@@ -2,7 +2,7 @@
 //! которые нужны сразу нескольким модулям (форматирование сумм, подписи,
 //! поиск id по имени).
 
-use std::collections::HashMap;
+use std::collections::{ HashMap, HashSet };
 use rusqlite::{ params, Connection };
 use crate::db::ExecLogger;
 
@@ -81,22 +81,84 @@ pub fn accounts_combo(conn: &Connection) -> Vec<(i64, String)> {
     pairs(conn, "SELECT id, name FROM accounts ORDER BY name")
 }
 
-/// Категории для ручного выбора (без автокатегорий).
+/// Строка дерева: отступ из неразрывных пробелов и ветка «└ ».
+fn tree_label(depth: usize, name: &str) -> String {
+    if depth == 0 {
+        name.to_string()
+    } else {
+        format!("{}└ {}", "\u{00A0}".repeat((depth - 1) * 4), name)
+    }
+}
+
+fn push_tree(
+    id: i64,
+    name: &str,
+    depth: usize,
+    children: &HashMap<i64, Vec<(i64, String, i64, i64)>>,
+    out: &mut Vec<(i64, String)>,
+    seen: &mut HashSet<i64>,
+) {
+    if !seen.insert(id) {
+        return;
+    }
+    out.push((id, tree_label(depth, name)));
+    if let Some(list) = children.get(&id) {
+        for (child_id, child_name, _, _) in list {
+            push_tree(*child_id, child_name, depth + 1, children, out, seen);
+        }
+    }
+}
+
+/// Строит плоский список для комбобокса в порядке дерева:
+/// `(id, name, parent_id, order_key)`.
+fn tree_combo(conn: &Connection, sql: &str) -> Vec<(i64, String)> {
+    let Ok(mut st) = conn.prepare(sql) else { return Vec::new() };
+    let Ok(rows) = st.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+    }) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(i64, String, i64, i64)> = rows.flatten().collect();
+    let key = |name: &str| name.to_lowercase();
+    items.sort_by(|a, b| {
+        a.3.cmp(&b.3)
+            .then_with(|| key(&a.1).cmp(&key(&b.1)))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let ids: HashSet<i64> = items.iter().map(|(id, _, _, _)| *id).collect();
+    let mut roots = Vec::new();
+    let mut children: HashMap<i64, Vec<(i64, String, i64, i64)>> = HashMap::new();
+    for item in items {
+        let parent = item.2;
+        if parent == 0 || parent == item.0 || !ids.contains(&parent) {
+            roots.push(item);
+        } else {
+            children.entry(parent).or_default().push(item);
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (id, name, _, _) in &roots {
+        push_tree(*id, name, 0, &children, &mut out, &mut seen);
+    }
+    out
+}
+
+/// Категории для ручного выбора (без автокатегорий), деревом.
 pub fn categories_combo(conn: &Connection) -> Vec<(i64, String)> {
-    pairs(conn, "SELECT id, name FROM categories \
+    tree_combo(conn, "SELECT id, name, parent_id, direction FROM categories \
                  WHERE name NOT LIKE 'Начисление %' \
-                   AND name NOT IN ('Возврат долга', 'Возврат ссуды', 'Приход со счета') \
-                 ORDER BY direction, name")
+                   AND name NOT IN ('Возврат долга', 'Возврат ссуды', 'Приход со счета')")
 }
 
-/// Назначения (id, name).
+/// Назначения (id, name) деревом.
 pub fn destinations_combo(conn: &Connection) -> Vec<(i64, String)> {
-    pairs(conn, "SELECT id, name FROM destinations ORDER BY name")
+    tree_combo(conn, "SELECT id, name, parent_id, 0 FROM destinations")
 }
 
-/// Адресаты (id, name).
+/// Адресаты (id, name) деревом.
 pub fn addresses_combo(conn: &Connection) -> Vec<(i64, String)> {
-    pairs(conn, "SELECT id, name FROM addresses ORDER BY name")
+    tree_combo(conn, "SELECT id, name, parent_id, 0 FROM addresses")
 }
 
 /// Валюты (id, name), национальная — первой.

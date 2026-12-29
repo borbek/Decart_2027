@@ -130,6 +130,11 @@ pub fn settings_cat_field_changed(ui: &MainWindow, field: String) {
     if field.as_str() == "name" {
         refresh_cat_names(ui);
     }
+    let conn = open_db().unwrap();
+    crate::combos::load_combos(ui, &conn);
+    if field.as_str() == "name" || field.as_str() == "sublevel" || field.as_str() == "belongs-to" {
+        crate::ops::refresh_ops(ui);
+    }
 }
 
 // ---------- settings_cat_direction_changed ----------
@@ -142,6 +147,10 @@ pub fn settings_cat_direction_changed(ui: &MainWindow, d: i32) {
     dr.direction = d;
     ui.set_settings_cat_draft(dr);
     persist_cat_edit(ui);
+    if let Ok(conn) = open_db() {
+        crate::combos::load_combos(ui, &conn);
+    }
+    crate::ops::refresh_ops(ui);
 }
 
 // ---------- settings_cat_add ----------
@@ -189,6 +198,8 @@ pub fn settings_cat_save(ui: &MainWindow) {
         ui.set_settings_cat_select(idx as i32);
         load_cat(ui, &conn, new_id);
     }
+    crate::combos::load_combos(ui, &conn);
+    crate::ops::refresh_ops(ui);
 }
 
 // ---------- settings_cat_delete ----------
@@ -203,5 +214,7 @@ pub fn settings_cat_delete(ui: &MainWindow) {
         let _ = REPO.delete(&conn, d.id as i64);
         ui.set_settings_cat_select(-1);
         refresh_settings_cats(ui, &conn);
+        crate::combos::load_combos(ui, &conn);
+        crate::ops::refresh_ops(ui);
     }
 }

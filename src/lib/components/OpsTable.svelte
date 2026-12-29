@@ -388,7 +388,7 @@
 		if (def.key === 'address' && (category ?? rows[idx]?.category) === 'Перевод со счета') {
 			items = (appState.accounts ?? []).map((a) => ({ id: a.id, text: a.text }));
 		}
-		const p = popPosForCell(cellAnchor(e), 248, 300, e);
+		const p = popPosForCell(cellAnchor(e), 320, 360, e);
 		comboPop = { row: idx, col: def.col, value, items, allowEmpty: def.key !== 'category', ...p };
 	}
 

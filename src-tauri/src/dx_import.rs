@@ -61,10 +61,21 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
         }
         stats.currencies += 1;
     }
-    if national_new == 0
-        && let Some(id) = import_store::first_currency_id(&tx)
-    {
-        national_new = id;
+    // В .DX признак национальной валюты не сохраняется (у всех записей
+    // national = 0). Выбираем «Рубли», иначе валюту с кодом 810/643, иначе
+    // первую — иначе все счета и операции получили бы случайную валюту.
+    if national_new == 0 {
+        let picked = db
+            .currencies
+            .iter()
+            .find(|c| c.name.trim().to_lowercase() == "рубли")
+            .or_else(|| db.currencies.iter().find(|c| c.iso == 810 || c.iso == 643))
+            .or_else(|| db.currencies.first())
+            .and_then(|c| cur_map.get(&c.id).copied());
+        if let Some(id) = picked {
+            import_store::mark_national_currency(&tx, id);
+            national_new = id;
+        }
     }
     // у операций внешний ключ на currencies: без валюты заливка не пройдёт
     if national_new == 0 {
@@ -83,8 +94,11 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
     }
 
     // ---------- accounts ----------
+    // В .DX `db.accounts` содержит и вкладки (tag=1), и реальные счета
+    // (tag=2). Вкладки — это представление (как закладки), а не счета:
+    // в таблицу счетов их не переносим, иначе вкладки дублируются.
     let mut acc_map: HashMap<u32, i64> = HashMap::new();
-    for a in &db.accounts {
+    for a in db.accounts.iter().filter(|a| a.tag != 1) {
         acc_map.insert(a.id, import_store::insert_account_dx(&tx, &a.name, national_new));
         stats.accounts += 1;
     }
@@ -118,9 +132,10 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
     }
 
     // ---------- operations ----------
-    // Сначала вставляем без group_id, затем связываем детализацию по parent_id.
+    // Сначала вставляем без group_id, затем собираем группы по parent_id
+    // и проставляем group_id = минимальный id участника (как при импорте .DXT).
     let mut op_map: HashMap<u32, i64> = HashMap::new();
-    let mut pending_parent: Vec<(i64, u32)> = Vec::new();
+    let mut groups: HashMap<u32, Vec<i64>> = HashMap::new();
     for op in &db.operations {
         let Some(&acc) = acc_map.get(&op.account_id) else {
             stats.skipped_ops += 1;
@@ -137,14 +152,20 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
         );
         op_map.insert(op.id, new_id);
         if op.parent_id > 0 {
-            pending_parent.push((new_id, op.parent_id));
+            let key = if op.parent_id == op.id { op.id } else { op.parent_id };
+            groups.entry(key).or_default().push(new_id);
         }
         stats.operations += 1;
     }
-    for (new_id, parent) in pending_parent {
-        if let Some(&new_parent) = op_map.get(&parent) {
-            import_store::set_group_id(&tx, new_parent, new_id);
+    for ids in groups.values() {
+        if ids.len() < 2 {
+            continue;
         }
+        let g = *ids.iter().min().unwrap_or(&0);
+        for id in ids {
+            import_store::set_group_id(&tx, g, *id);
+        }
+        stats.groups += 1;
     }
 
     // ---------- operation flags ----------
@@ -152,8 +173,9 @@ pub fn import_dx(conn: &mut Connection, path: &Path) -> Result<ImportStats, Stri
         let (Some(&op), Some(&fl)) = (op_map.get(&l.op_id), flag_map.get(&l.flag_id)) else {
             continue;
         };
-        let _ = import_store::insert_op_flag(&tx, op, fl);
-        stats.op_flags += 1;
+        if import_store::insert_op_flag(&tx, op, fl) {
+            stats.op_flags += 1;
+        }
     }
 
     tx.commit().map_err(|e| e.to_string())?;
@@ -236,11 +258,155 @@ mod tests {
     }
 
     #[test]
+    fn imports_reference_v2_pairs_match_dxt_stats_if_present() {
+        for (path, ops, groups, op_flags, sum) in [
+            (r"F:\DecartCommon\sample.DX", 2490usize, 5usize, 1055usize, 1_505_645.50f64),
+            (r"F:\DecartCommon\SAMPLE3.DX", 2490, 5, 1055, 1_505_645.50),
+            (r"F:\DecartCommon\SAMPLE4.DX", 2490, 5, 1055, 1_505_645.50),
+            (r"F:\DecartCommon\MY1.DX", 13, 4, 0, 30_892.00),
+        ] {
+            let p = std::path::Path::new(path);
+            if !p.exists() {
+                continue;
+            }
+            let mut conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            init_db(&conn).unwrap();
+            let stats = import_dx(&mut conn, p).expect("импорт v2 должен пройти");
+            println!("{path} stats: {stats:?}");
+            assert_eq!(stats.operations, ops, "операции: {path}");
+            assert_eq!(stats.groups, groups, "группы: {path}");
+            assert_eq!(stats.op_flags, op_flags, "метки операций: {path}");
+            assert_eq!(stats.skipped_ops, 0, "пропущенные операции: {path}");
+            let db_ops: i64 = conn.query_row("SELECT COUNT(*) FROM operations", [], |r| r.get(0)).unwrap();
+            let db_sum: f64 = conn.query_row("SELECT COALESCE(SUM(sum), 0) FROM operations", [], |r| r.get(0)).unwrap();
+            assert_eq!(db_ops as usize, ops, "операции в БД: {path}");
+            assert!((db_sum - sum).abs() < 0.01, "сумма операций: {path}: {db_sum}");
+        }
+    }
+
+    #[test]
     fn imports_reference_dx_v1_if_present() {
         let Some(stats) = import_reference(r"F:\DecartCommon\DECART.DX") else {
             return;
         };
         println!("v1 stats: {stats:?}");
         assert!(stats.operations > 0, "операции v1 не импортированы");
+    }
+
+    #[test]
+    fn imports_reference_v1_accounts_and_rates_if_present() {
+        for (path, expected_accounts) in [
+            (r"F:\DecartCommon\DECART.DX", 20usize),
+            (r"F:\DecartCommon\DECART4.DX", 22usize),
+        ] {
+            let p = std::path::Path::new(path);
+            if !p.exists() {
+                continue;
+            }
+            let mut conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            init_db(&conn).unwrap();
+            let stats = import_dx(&mut conn, p).expect("импорт v1 должен пройти");
+            println!("{path} stats: {stats:?}");
+            assert_eq!(stats.accounts, expected_accounts, "счета v1: {path}");
+            assert_eq!(stats.rates, 448, "курсы v1: {path}");
+            let names: Vec<String> = conn
+                .prepare("SELECT name FROM accounts ORDER BY name")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            println!("accounts: {names:?}");
+            assert!(names.iter().any(|n| n == "Крадитка"), "потеряно имя счёта");
+            assert!(names.iter().any(|n| n == "ЮНИКРЕДИТ"), "потеряно имя счёта");
+            let nat: String = conn
+                .query_row("SELECT name FROM currencies WHERE is_national = 1", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(nat, "Рубли");
+            assert_eq!(stats.operations, 16, "операции v1: {path}");
+            let dxt = p.with_extension("DXT");
+            if dxt.exists() {
+                let mut ref_conn = Connection::open_in_memory().unwrap();
+                ref_conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+                init_db(&ref_conn).unwrap();
+                let ref_stats = crate::import::import_dxt(&mut ref_conn, &dxt)
+                    .expect("импорт эталонного .DXT должен пройти");
+                assert_eq!(ref_stats.operations, 16, "операции .DXT: {}", dxt.display());
+                let rows = |c: &Connection| -> Vec<(String, i64, String, String, String, String)> {
+                    let mut v = c
+                        .prepare(
+                            "SELECT o.date, CAST(ROUND(o.sum) AS INTEGER), o.contents, o.notes, \
+                             COALESCE((SELECT name FROM accounts WHERE accounts.id = o.account_id), '?'), \
+                             COALESCE((SELECT name FROM categories WHERE categories.id = o.category_id), '?') \
+                             FROM operations o ORDER BY o.date, 2, o.contents, 4",
+                        )
+                        .unwrap()
+                        .query_map([], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                        })
+                        .unwrap()
+                        .map(|r| r.unwrap())
+                        .collect::<Vec<_>>();
+                    v.sort();
+                    v
+                };
+                let actual = rows(&conn);
+                let expected = rows(&ref_conn);
+                println!("v1 ops: {actual:?}");
+                println!("dxt ops: {expected:?}");
+                assert_eq!(actual, expected, "операции v1 не совпадают с .DXT: {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn imports_reference_my1_dx_if_present() {
+        let p = std::path::Path::new(r"F:\DecartCommon\MY1.DX");
+        if !p.exists() {
+            return;
+        }
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        init_db(&conn).unwrap();
+        let stats = import_dx(&mut conn, p).expect("импорт MY1.DX должен пройти");
+        println!("my1 stats: {stats:?}");
+        assert_eq!(stats.accounts, 3);
+        assert_eq!(stats.operations, 13, "операции с тегом 0B 80 должны импортироваться");
+        assert_eq!(stats.skipped_ops, 0);
+        let by_account: Vec<(String, i64)> = conn
+            .prepare(
+                "SELECT COALESCE((SELECT name FROM accounts WHERE accounts.id = operations.account_id), '?'), COUNT(*) \
+                 FROM operations GROUP BY account_id ORDER BY 1",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(by_account, vec![("Наличные".to_string(), 10), ("Счет 1".to_string(), 3)]);
+    }
+
+    #[test]
+    fn imports_reference_dx_keeps_only_real_accounts_if_present() {
+        let p = std::path::Path::new(r"F:\DecartCommon\SAMPLE4.DX");
+        if !p.exists() {
+            return;
+        }
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        init_db(&conn).unwrap();
+        let stats = import_dx(&mut conn, p).expect("импорт .DX должен пройти");
+        println!("sample4 stats: {stats:?}");
+        let mut st = conn.prepare("SELECT name FROM accounts ORDER BY name").unwrap();
+        let names: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(names.len(), 6, "вкладки не должны попадать в счета: {names:?}");
+        assert_eq!(names.iter().filter(|n| *n == "Детализация").count(), 1);
+        assert!(names.iter().any(|n| n == "Наличные $"), "потерян счёт CDataCardAccount");
+        let nat: String = conn
+            .query_row("SELECT name FROM currencies WHERE is_national = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(nat, "Рубли", "национальной должна стать валюта «Рубли»");
     }
 }

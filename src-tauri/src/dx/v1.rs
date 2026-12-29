@@ -16,10 +16,6 @@ const SCHEMA_END: usize = 0x12C00;
 /// Большая «словарная» запись.
 const REC1_OFF: usize = 0x2B73;
 const REC1_END: usize = 0x129ED;
-/// Начало и конец экземпляров операций (тег 0B 80).
-const OPS_FROM: usize = 0x11B30;
-const OPS_TO: usize = 0x12982;
-
 // ---------- find ----------
 fn find(buf: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || buf.len() < needle.len() {
@@ -131,6 +127,93 @@ fn parse_currencies(p: &[u8], start: usize, end: usize, db: &mut DecartDb) {
     }
 }
 
+// ---------- parse_rates ----------
+/// Курсы валют: первая запись 24 б сразу после класса `CDataCurrencyRate`
+/// (после 4 байт дублированного id класса), далее 34-б записи с тегом 05 80.
+fn parse_rates(p: &[u8], db: &mut DecartDb) {
+    let needle = b"CDataCurrencyRate";
+    let Some(rel) = find(p, needle, 0) else { return };
+    let start = rel + needle.len() + 4;
+    if start + 24 > p.len() {
+        return;
+    }
+    let mut o = start;
+    db.rates.push(CurrencyRate {
+        currency_id: u32(&p[o..o + 4]),
+        date_raw: u32(&p[o + 4..o + 8]),
+        national: f64le(&p[o + 8..o + 16]),
+        foreign_in: f64le(&p[o + 16..o + 24]),
+        off: o,
+        raw: p[o..o + 24].to_vec(),
+    });
+    o += 24;
+    while o + 34 <= p.len() {
+        if p[o + 4] == 0x05 && p[o + 5] == 0x80 && p[o..o + 4] == p[o + 6..o + 10] {
+            db.rates.push(CurrencyRate {
+                currency_id: u32(&p[o + 10..o + 14]),
+                date_raw: u32(&p[o + 14..o + 18]),
+                national: f64le(&p[o + 18..o + 26]),
+                foreign_in: f64le(&p[o + 26..o + 34]),
+                off: o,
+                raw: p[o..o + 34].to_vec(),
+            });
+            o += 34;
+        } else {
+            break;
+        }
+    }
+}
+
+// ---------- parse_accounts_v1 ----------
+/// Счета v1: записи `[id][02 80][id][parent][len][name]` по всему файлу
+/// (они лежат вне большой словарной записи) и первый объект класса
+/// `CDataCardAccount` сразу после имени класса.
+fn parse_accounts_v1(p: &[u8], db: &mut DecartDb) {
+    let push_account = |db: &mut DecartDb, id: u32, parent: u32, name: String| {
+        if !db.accounts.iter().any(|a| a.id == id) {
+            db.accounts.push(Account {
+                id,
+                name,
+                tag: 2,
+                parent_id: if parent == id { 0 } else { parent },
+                ..Default::default()
+            });
+        }
+    };
+
+    let mut i = 0usize;
+    while i + 15 <= p.len() {
+        if p[i + 4] == 0x02 && p[i + 5] == 0x80 && p[i..i + 4] == p[i + 6..i + 10] {
+            let ln = p[i + 14] as usize;
+            if ln >= 1 && ln <= 120 && i + 15 + ln <= p.len() && printable(&p[i + 15..i + 15 + ln]) {
+                let id = u32(&p[i..i + 4]);
+                let parent = u32(&p[i + 10..i + 14]);
+                let name = cp1251(&p[i + 15..i + 15 + ln]);
+                push_account(db, id, parent, name);
+                i += 14 + ln;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    let needle = b"CDataCardAccount";
+    let mut idx = 0usize;
+    while let Some(rel) = find(p, needle, idx) {
+        let obj = rel + needle.len();
+        if obj + 9 <= p.len() {
+            let id = u32(&p[obj..obj + 4]);
+            let parent = u32(&p[obj + 4..obj + 8]);
+            let ln = p[obj + 8] as usize;
+            if ln >= 1 && ln <= 120 && obj + 9 + ln <= p.len() && printable(&p[obj + 9..obj + 9 + ln]) {
+                let name = cp1251(&p[obj + 9..obj + 9 + ln]);
+                push_account(db, id, parent, name);
+            }
+        }
+        idx = rel + 1;
+    }
+}
+
 // ---------- class_kind ----------
 /// Куда отнести объект словаря по имени класса.
 fn class_kind(name: &str) -> Option<&'static str> {
@@ -168,6 +251,27 @@ fn parse_dictionary(p: &[u8], db: &mut DecartDb) {
             if ln >= 2 && i + 6 + ln <= body.len() && printable(&body[i + 6..i + 6 + ln]) {
                 let name = cp1251(&body[i + 6..i + 6 + ln]);
                 db.classes.push(Class { id: u32(&body[i - 4..]), name: name.clone(), off: from + i });
+                // Первый объект inline-класса категории идёт без тега:
+                // [id][parent_id][len][name].
+                if name == "CDataCategory" {
+                    let obj = i + 6 + ln;
+                    if obj + 9 <= body.len() {
+                        let cln = body[obj + 8] as usize;
+                        if cln >= 1 && obj + 9 + cln <= body.len() && printable(&body[obj + 9..obj + 9 + cln]) {
+                            let id = u32(&body[obj..]);
+                            let parent = u32(&body[obj + 4..]);
+                            if seen.insert((id, "category")) {
+                                db.categories.push(Category {
+                                    id,
+                                    parent_id: if parent == id { 0 } else { parent },
+                                    name: cp1251(&body[obj + 9..obj + 9 + cln]),
+                                    off: from + obj,
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    }
+                }
                 class = Some(name);
             }
             i += 1;
@@ -177,21 +281,23 @@ fn parse_dictionary(p: &[u8], db: &mut DecartDb) {
         if body[i + 5] == 0x80
             && (1..=8).contains(&tag)
             && body[i + 6..i + 10] == body[i..i + 4]
-            && body[i + 10..i + 14] == [0, 0, 0, 0]
         {
             let ln = body[i + 14] as usize;
             if ln >= 1 && i + 15 + ln <= body.len() && printable(&body[i + 15..i + 15 + ln]) {
                 let name = cp1251(&body[i + 15..i + 15 + ln]);
                 let id = u32(&body[i..]);
+                let parent = u32(&body[i + 10..]);
                 let kind = class.as_deref().and_then(class_kind);
                 match kind {
-                    Some("account") if seen.insert((id, "account")) => db.accounts.push(Account {
+                    Some("account") if seen.insert((id, "account")) && !db.accounts.iter().any(|a| a.id == id) => db.accounts.push(Account {
                         id,
                         name,
+                        tag: 2,
                         ..Default::default()
                     }),
                     Some("category") if seen.insert((id, "category")) => db.categories.push(Category {
                         id,
+                        parent_id: if parent == id { 0 } else { parent },
                         name,
                         ..Default::default()
                     }),
@@ -221,49 +327,89 @@ fn parse_dictionary(p: &[u8], db: &mut DecartDb) {
 }
 
 // ---------- parse_operations ----------
-/// Операции: `[id][0B 80][id][acc][card][addr][cat][dest][sum f64][date u32]…`.
-fn parse_operations(p: &[u8], db: &mut DecartDb) {
-    let to = OPS_TO.min(p.len());
-    if OPS_FROM >= to {
-        return;
+/// Строки записи операции: после фиксированной части идут 8 служебных байт,
+/// затем `[len][содержание]` и сразу `[len][примечание]` (пустая строка — len 0).
+fn parse_op_strings(p: &[u8], from: usize, end: usize) -> (String, String) {
+    let mut contents = String::new();
+    let mut notes = String::new();
+    if from >= end {
+        return (contents, notes);
     }
-    let mut starts = Vec::new();
-    let mut i = OPS_FROM;
-    while i + 10 <= to {
-        if p[i + 4] == 0x0B && p[i + 5] == 0x80 && p[i..i + 4] == p[i + 6..i + 10] {
-            starts.push(i);
-            i += 9;
+    let l1 = p[from] as usize;
+    let s1 = from + 1;
+    let mut next = s1 + l1;
+    if l1 > 0 && l1 <= 120 && next <= end && printable(&p[s1..next]) {
+        contents = cp1251(&p[s1..next]);
+    }
+    if next < end {
+        let l2 = p[next] as usize;
+        let s2 = next + 1;
+        next = s2 + l2;
+        if l2 > 0 && l2 <= 120 && next <= end && printable(&p[s2..next]) {
+            notes = cp1251(&p[s2..next]);
+        }
+    }
+    (contents, notes)
+}
+
+/// Операции v1 лежат в нескольких местах файла, а не только в жёсткой зоне:
+/// основной тег `0B 80` (DECART.DX), в DECART4.DX — `0C 80`, плюс первый
+/// объект сразу после inline-класса `CDataOperation`. Пустые записи-заглушки
+/// (нулевая категория и нулевая сумма) пропускаем, как и в эталонных `.DXT`.
+fn parse_operations(p: &[u8], db: &mut DecartDb) {
+    let accs: HashSet<u32> = db.accounts.iter().map(|a| a.id).collect();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i + 42 <= p.len() {
+        if p[i + 5] == 0x80
+            && (p[i + 4] == 0x0B || p[i + 4] == 0x0C)
+            && p[i..i + 4] == p[i + 6..i + 10]
+        {
+            let acc = u32(&p[i + 10..i + 14]);
+            let cat = u32(&p[i + 22..i + 26]);
+            let money = f64le(&p[i + 30..i + 38]);
+            let date = u32(&p[i + 38..i + 42]);
+            if acc != 0
+                && accs.contains(&acc)
+                && (600_000_000..=4_000_000_000).contains(&date)
+                && !(cat == 0 && money == 0.0)
+            {
+                starts.push(i);
+                i += 10;
+                continue;
+            }
         }
         i += 1;
     }
+    starts.sort_unstable();
+    let known: HashSet<u32> = starts.iter().map(|&o| u32(&p[o..o + 4])).collect();
+
     for (idx, &o) in starts.iter().enumerate() {
-        let end = starts.get(idx + 1).copied().unwrap_or(to).min(to);
+        let end = starts.get(idx + 1).copied().unwrap_or(p.len());
         if o + 42 > end {
             continue;
         }
+        let id = u32(&p[o..]);
         let money = f64le(&p[o + 30..]);
         let date_raw = u32(&p[o + 38..]);
         let acc = u32(&p[o + 10..]);
         let addr = u32(&p[o + 18..]);
         let cat = u32(&p[o + 22..]);
         let dest = u32(&p[o + 26..]);
-        // строки содержания/примечания после фиксированной части
-        let mut strs: Vec<String> = Vec::new();
-        let mut k = o + 42;
-        while k + 1 < end && k < o + 300 {
-            let ln = p[k] as usize;
-            if (2..=120).contains(&ln) && k + 1 + ln <= end && printable(&p[k + 1..k + 1 + ln]) {
-                let s = cp1251(&p[k + 1..k + 1 + ln]);
-                if strs.last() != Some(&s) {
-                    strs.push(s);
-                }
-                k += ln;
-            }
-            k += 1;
+        let (contents, notes) = parse_op_strings(p, o + 50, end);
+        let mut parent = if idx + 1 < starts.len() && end >= o + 101 {
+            u32(&p[end - 101..])
+        } else {
+            id
+        };
+        if parent == 0 || !known.contains(&parent) {
+            parent = id;
         }
-        let parent = if end >= o + 101 { u32(&p[end - 101..]) } else { 0 };
+        if db.operations.iter().any(|op| op.id == id) {
+            continue;
+        }
         db.operations.push(Operation {
-            id: u32(&p[o..]),
+            id,
             parent_id: parent,
             account_id: acc,
             address_id: addr,
@@ -271,8 +417,49 @@ fn parse_operations(p: &[u8], db: &mut DecartDb) {
             destination_id: dest,
             money,
             date_raw,
-            contents: strs.first().cloned().unwrap_or_default(),
-            notes: strs.get(1).cloned().unwrap_or_default(),
+            contents,
+            notes,
+            ..Default::default()
+        });
+    }
+
+    // Первый объект класса CDataOperation (без тега):
+    // [id][acc][card][addr][cat][dest][sum f64][date u32]…
+    let needle = b"CDataOperation";
+    let mut pos = 0usize;
+    while let Some(rel) = find(p, needle, pos) {
+        let obj = rel + needle.len();
+        pos = rel + 1;
+        if obj + 36 > p.len() {
+            continue;
+        }
+        let id = u32(&p[obj..]);
+        let acc = u32(&p[obj + 4..]);
+        let cat = u32(&p[obj + 16..]);
+        let money = f64le(&p[obj + 24..]);
+        let date = u32(&p[obj + 32..]);
+        if acc == 0
+            || !accs.contains(&acc)
+            || !(600_000_000..=4_000_000_000).contains(&date)
+            || (cat == 0 && money == 0.0)
+            || db.operations.iter().any(|op| op.id == id)
+        {
+            continue;
+        }
+        let end = (obj + 165).min(p.len());
+        let (contents, notes) = parse_op_strings(p, obj + 44, end);
+        db.operations.push(Operation {
+            id,
+            parent_id: id,
+            account_id: acc,
+            card_id: u32(&p[obj + 8..]),
+            address_id: u32(&p[obj + 12..]),
+            category_id: cat,
+            destination_id: u32(&p[obj + 20..]),
+            money,
+            date_raw: date,
+            contents,
+            notes,
             ..Default::default()
         });
     }
@@ -436,7 +623,9 @@ pub fn parse(p: &[u8]) -> DecartDb {
         cur_end = rp - 10;
     }
     parse_currencies(p, REC1_OFF, cur_end, &mut db);
+    parse_rates(p, &mut db);
     parse_dictionary(p, &mut db);
+    parse_accounts_v1(p, &mut db);
     parse_pages(p, &mut db);
     parse_operations(p, &mut db);
     ensure_refs(&mut db);
