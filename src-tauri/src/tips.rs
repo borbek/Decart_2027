@@ -49,16 +49,16 @@ pub const TIPS: &[&str] = &[
 ];
 
 use crate::helpers::to_ss;
-use crate::MainWindow;
+use crate::state::MessageUi;
 
 // ---------- tips_show ----------
 /// Показывает совет с текущим индексом.
-fn tips_show(ui: &MainWindow) {
+fn tips_show<T: MessageUi>(ui: &T) {
     let n = TIPS.len();
     if n == 0 {
         return;
     }
-    let i = (ui.get_tips_index().max(0) as usize).min(n - 1);
+    let i = (ui.tips_index().max(0) as usize).min(n - 1);
     ui.set_tips_index(i as i32);
     ui.set_tips_total(n as i32);
     ui.set_tips_text(to_ss(TIPS[i]));
@@ -66,7 +66,7 @@ fn tips_show(ui: &MainWindow) {
 
 // ---------- tips_open ----------
 /// Открывает «Советы дня» с первого совета.
-pub fn tips_open(ui: &MainWindow) {
+pub fn tips_open<T: MessageUi>(ui: &T) {
     ui.set_tips_index(0);
     tips_show(ui);
     ui.set_tips_visible(true);
@@ -74,30 +74,30 @@ pub fn tips_open(ui: &MainWindow) {
 
 // ---------- tips_next / tips_prev ----------
 /// Следующий совет по кругу.
-pub fn tips_next(ui: &MainWindow) {
+pub fn tips_next<T: MessageUi>(ui: &T) {
     let n = TIPS.len();
     if n == 0 {
         return;
     }
-    let i = ((ui.get_tips_index().max(0) as usize) + 1) % n;
+    let i = ((ui.tips_index().max(0) as usize) + 1) % n;
     ui.set_tips_index(i as i32);
     tips_show(ui);
 }
 
 /// Предыдущий совет по кругу.
-pub fn tips_prev(ui: &MainWindow) {
+pub fn tips_prev<T: MessageUi>(ui: &T) {
     let n = TIPS.len();
     if n == 0 {
         return;
     }
-    let i = ((ui.get_tips_index().max(0) as usize) + n - 1) % n;
+    let i = ((ui.tips_index().max(0) as usize) + n - 1) % n;
     ui.set_tips_index(i as i32);
     tips_show(ui);
 }
 
 // ---------- tips_close ----------
 /// Закрывает окно советов.
-pub fn tips_close(ui: &MainWindow) {
+pub fn tips_close<T: MessageUi>(ui: &T) {
     ui.set_tips_visible(false);
 }
 

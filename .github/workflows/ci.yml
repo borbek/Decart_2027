@@ -1,0 +1,60 @@
+name: CI
+
+# Тесты Rust, включая страж синхронизации контракта Rust ↔ TypeScript
+# (src-tauri/tests/contract_sync.rs): ключи свойств окна и DTO.
+# Отдельный лёгкий workflow — к сборке macOS-бандла не привязан.
+# Автозапуск на push отключён: запуск вручную (workflow_dispatch) или по PR.
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+jobs:
+  rust-tests:
+    name: Тесты Rust
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Получение исходников
+        uses: actions/checkout@v7
+
+      # Системные библиотеки для сборки Tauri 2 на Linux.
+      - name: Зависимости Tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэш cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # Фронтенд проверяется сборочным скриптом (svelte-check + vite),
+      # а dist нужен для компиляции контекста Tauri (frontendDist).
+      - name: Зависимости фронтенда и проверка типов
+        run: npm ci && npm run build
+
+      - name: Тесты Rust
+        run: cargo test --release --manifest-path src-tauri/Cargo.toml

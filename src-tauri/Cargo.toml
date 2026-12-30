@@ -25,6 +25,10 @@ roxmltree = "0.20"
 docx-rs = "0.4.22"
 rust_xlsxwriter = "0.101.0"
 
+[dev-dependencies]
+# Пилот P2: генерация TS-типов из Rust для сверки с types.ts.
+ts-rs = "12"
+
 [features]
 # Включается при сборке готового приложения: интерфейс берётся из dist,
 # а не с dev-сервера Vite (как `tauri build --features custom-protocol`).

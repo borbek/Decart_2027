@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { app, bootstrap, setErrorHandler, appState } from '$lib/state/store.svelte';
+	import { app, bootstrap, setErrorHandler, appState, tipsState } from '$lib/state/store.svelte';
 	import AppMenu from '$lib/components/AppMenu.svelte';
 	import Toolbar from '$lib/components/Toolbar.svelte';
 	import TabBar from '$lib/components/TabBar.svelte';
@@ -90,7 +90,7 @@
 		{#if appState.settingsVisible}<SettingsWindow />{/if}
 		{#if appState.filterSettingsVisible}<FilterSettingsDialog />{/if}
 		{#if appState.declarationDialogVisible}<DeclarationDialog />{/if}
-		{#if appState.tipsVisible}<TipsDialog />{/if}
+		{#if tipsState().visible}<TipsDialog />{/if}
 		{#if appState.messageVisible}<MessageDialog />{/if}
 
 		<ConfirmHost />

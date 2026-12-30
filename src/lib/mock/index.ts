@@ -75,6 +75,24 @@ function applyLocal(patches: Patches | undefined) {
 	}
 }
 
+/** Read-команды: возвращают DTO данных, а не патчи (пилот P3). */
+export async function mockRead(name: string, args?: Record<string, unknown>): Promise<unknown> {
+	switch (name) {
+		case 'report_view_data': {
+			const s = mock.state;
+			return clone({
+				title: s.reportTitle,
+				rows: s.reportRows ?? [],
+				bars: s.reportBars ?? [],
+				slices: s.reportSlices ?? [],
+				maxValue: s.reportMaxValue ?? 100,
+			});
+		}
+		default:
+			throw new Error(`[mock] неизвестная read-команда: ${name}`);
+	}
+}
+
 export async function mockInvoke(name: string, args?: Record<string, unknown>): Promise<Patches> {
 	if (name === 'state_full') return clone(mock.state);
 

@@ -65,10 +65,9 @@ pub mod tabs;
 /// Советы дня («Подсказка дня»).
 pub mod tips;
 
-/// Команды Tauri: обработчики сигналов интерфейса.
+/// Команды Tauri: обработчики сигналов интерфейса и автосборка списка
+/// регистрации (`commands::invoke_handler`).
 pub mod commands;
-/// Регистрация команд Tauri.
-pub mod commands_register;
 /// Состояние окна: свойства интерфейса и их изменения.
 pub mod state;
 /// Структуры данных интерфейса.
@@ -214,7 +213,7 @@ pub fn run() {
             init(app).map_err(|e| e.to_string())?;
             Ok(())
         })
-        .invoke_handler(register_commands!())
+        .invoke_handler(crate::commands::invoke_handler())
         .run(tauri::generate_context!())
         .expect("не удалось запустить Decart 2027");
 }

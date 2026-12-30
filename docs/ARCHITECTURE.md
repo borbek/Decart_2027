@@ -95,9 +95,17 @@ ui_state! {
 Формат строки: `"ключ фронтенда" поле, get_поле, set_поле: Тип = значение;`.
 Данные каждого домена лежат в своей структуре (`CalcState`, `TableState`, …),
 общий `Data` — это набор структур доменов. Макрос строит `MainWindow::new()`,
-временные геттеры/сеттеры на `MainWindow` (сравнение перед записью и отметка
+геттеры/сеттеры на `MainWindow` (`pub(crate)`; сравнение перед записью и отметка
 «изменено»), `serialize_prop` для `full_state`/`take_patches`, `apply_patch` и
 список `PROP_KEYS`.
+
+**Доменные срезы (P4).** Для каждого домена макрос дополнительно генерирует
+публичный trait-срез (`MenuUi`, `TabsUi`, …, `TableUi`) с узким набором
+методов только этого домена (`поле()` — чтение, `set_поле(...)` — запись) и
+реализует его для `MainWindow`. Адаптеры принимают `&impl <Домен>Ui` вместо
+всего окна (пилот — «Советы дня»: `tips.rs` работает через `MessageUi`).
+Новые адаптеры переводить на срезы по мере правок; геттеры/сеттеры
+`get_*`/`set_*` на всё окно — `pub(crate)` и доступны только внутри крейта.
 
 - Обычные свойства — секция `values`.
 - Списки (`ListModel<T>`) — секция `models`: они дополнительно версионируются,
@@ -111,34 +119,57 @@ ui_state! {
 Чтобы добавить свойство, нужно: строку в таблицу нужного домена, поле в
 `interface AppState` (`src/lib/generated/types.ts`) и значение по умолчанию в
 `initialState` (`src/lib/generated/api.ts`). Ключи в таблице — camelCase, как
-во фронтенде.
+во фронтенде. После правки DTO в `state_types.rs` перегенерируйте
+`dto.ts` (см. ниже) — иначе `cargo test` упадёт на тестах-стражах.
 
 ### Команды (`commands.rs`)
 
-203 команды записаны компактно:
+Сигналы интерфейса (205) записаны компактно в модулях `cmd_*` внутри единого
+макроса `ui_commands!`:
 
 ```rust
-ui_cmd!(on_tips_next() |ui_| { tips::tips_next(&ui_); });
+pub mod cmd_common {
+    uses { ... }
+    cmds {
+        on_tips_next() |ui_| { tips::tips_next(&ui_); }
+    }
+}
 ```
 
-Макрос `ui_cmd!` разворачивает запись в обычную `#[tauri::command]`-функцию:
-достаёт окно из состояния приложения, выполняет тело обработчика (в замыкании,
-поэтому `return` не выходит наружу) и возвращает `take_patches()`. Аргументы
-перечисляются как `имя: Тип` и приходят из JS автоматически. Новая команда —
-строка `ui_cmd!` в нужном модуле плюс имя в `commands_register.rs`.
+Макрос `ui_commands!` генерирует каждую команду (через `ui_cmd!` — обычная
+`#[tauri::command]`-функция: достаёт окно из состояния приложения, выполняет
+тело обработчика в замыкании и возвращает `take_patches()`) и **сам собирает
+список для `tauri::generate_handler!`** — ручного реестра
+(`commands_register.rs`) больше нет. Обработчик — `commands::invoke_handler()`.
+Аргументы перечисляются как `имя: Тип` и приходят из JS автоматически.
+Новая команда — одна строка `имя(аргументы) |ui_| { ... }` в `cmds` нужного
+модуля. Read-команды (обычные `#[tauri::command]`, не через `ui_cmd!`)
+объявляются в блоке `items { ... }` модуля, а их имена перечисляются в
+`extra { ... }`.
 
 ### Типы (`state_types.rs` и `src/lib/generated/`)
 
-- `state_types.rs` — структуры обмена (serde, camelCase). Должны совпадать с
-  `src/lib/generated/types.ts`.
-- `src/lib/generated/types.ts` — типы `AppState`, `Patches`, структуры.
-- `src/lib/generated/api.ts` — `loadState`, `send`, `initialState`, обёртки `api.*`.
+- `state_types.rs` — структуры обмена (serde, camelCase). Из них генерируется
+  `src/lib/generated/dto.ts`.
+- `src/lib/generated/dto.ts` — DTO, сгенерированные из `state_types.rs`
+  (`ts-rs`, dev-зависимость; derive включается под `cfg(test)`). Руками не
+  править: тест `state_types::ts_export::dto_ts_in_sync` падает при
+  расхождении; перегенерация — `TS_RS_WRITE=1 cargo test --release --lib
+  ts_export`.
+- `src/lib/generated/types.ts` — реэкспорт DTO из `dto.ts` и ручные `AppState`,
+  `Patches`. Ключи `AppState`/`initialState` сверяет
+  `src-tauri/tests/contract_sync.rs` (`PROP_KEYS`).
+- `src/lib/generated/api.ts` — `initialState` (начальные значения свойств).
+  Единственный транспорт — `send` в `src/lib/state/store.svelte.ts`; обёртки
+  команд живут там же, в `api.ts` их нет.
 
 
 ## 4. Фронтенд
 
 - `src/lib/state/store.svelte.ts` — состояние на рунах, `applyPatches`,
-  подписка на `state:patch`, мост `invoke`/мок-бэкенд.
+  подписка на `state:patch`, мост `invoke`/мок-бэкенд. Доменные срезы
+  фронтенда (`tipsState()`) экспортируются функциями: derived-состояние из
+  модуля Svelte 5 экспортировать не даёт.
 - `src/lib/components/` — `AppMenu`, `Toolbar`, `TabBar`, `OpsTable`, `CalcPad`,
   `StatusBar`, редакторы ячеек `CellDate`/`CellCombo`, `FlagGlyph`, `Field`,
   `DialogShell`, `confirm-host`.
@@ -148,6 +179,15 @@ ui_cmd!(on_tips_next() |ui_| { tips::tips_next(&ui_); });
   `dialog`, `dropdown-menu`, `popover`, `select`, `calendar`, `table`, `tabs`,
   `tooltip` и др.).
 - `src/lib/styles/style-vega.css` + `app.css` — палитра и классы `cn-*`.
+
+### Read-команды (типизированное чтение)
+
+Пилот P3 — просмотрщик отчёта: данные приходят не патчами, а командой чтения
+`report_view_data` (`commands.rs::cmd_reports`), возвращающей DTO
+`ReportViewData` (`state_types.rs` → `dto.ts`). На фронте её вызывает
+`readCommand<ReportViewData>('report_view_data')` из `store.svelte.ts`
+(в браузере — `mockRead` из `src/lib/mock`). Патчи остаются для UI-состояния
+(видимость окна, активная вкладка). Новые экраны по возможности строить так же.
 
 ### Мок-бэкенд
 
@@ -267,11 +307,14 @@ cd src-tauri && cargo test
 ## 9. Технический долг
 
 1. **Патчи вместо типизированных ответов.** Команды возвращают «изменившиеся
-   свойства», интерфейс накладывает их на плоский объект. Для новых экранов
-   лучше типизированные DTO и отдельные команды чтения.
+   свойства», интерфейс накладывает их на плоский объект. Пилот P3: просмотрщик
+   отчёта читает данные через read-команду `report_view_data` (DTO
+   `ReportViewData`, `readCommand<T>` в сторе, `mockRead` в моке). Остальные
+   экраны ещё на патчах; новые переводить по образцу пилота.
 2. **Геттеры/сеттеры на всё окно.** Свойства разложены по доменным структурам
-   (`Data`), но доменный код по-прежнему обращается к ним через 255 методов
-   `get_*`/`set_*` на `MainWindow`. Следующий шаг — передавать адаптерам узкие
-   срезы состояния своих доменов вместо всего окна.
+   (`Data`), но доменный код по-прежнему обращается к ним через ~258 методов
+   `get_*`/`set_*` на `MainWindow` (`pub(crate)`). Для доменов сгенерированы
+   trait-срезы (`MenuUi`…`TableUi`); пилот — `tips.rs` через `MessageUi`.
+   Следующий шаг — переводить остальные адаптеры на свои срезы по мере правок.
 3. **Дубли строк в детализации** — унаследованное поведение: заголовок группы и
    его половины показываются одновременно. Семантика сохраняется осознанно.

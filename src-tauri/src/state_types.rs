@@ -5,6 +5,7 @@ use crate::ui_model::{Color, ListModel};
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TabInfo {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -30,6 +31,7 @@ pub struct TabInfo {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FlagItem {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -43,6 +45,7 @@ pub struct FlagItem {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OperationRow {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -75,6 +78,7 @@ pub struct OperationRow {
     /// Поле `flags` из описания интерфейса.
     pub flags: String,
     /// Поле `flags-list` из описания интерфейса.
+    #[cfg_attr(test, ts(as = "Vec<FlagItem>"))]
     pub flags_list: ListModel<FlagItem>,
     /// Поле `currency` из описания интерфейса.
     pub currency: String,
@@ -104,6 +108,7 @@ pub struct OperationRow {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MenuAction {
     /// Поле `title` из описания интерфейса.
     pub title: String,
@@ -125,6 +130,7 @@ pub struct MenuAction {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ComboItem {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -134,6 +140,7 @@ pub struct ComboItem {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -169,6 +176,7 @@ pub struct OpDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpPropsDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -188,6 +196,7 @@ pub struct OpPropsDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AccountDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -205,6 +214,7 @@ pub struct AccountDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RefRow {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -218,6 +228,7 @@ pub struct RefRow {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RefDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -231,6 +242,7 @@ pub struct RefDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RateDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -244,6 +256,7 @@ pub struct RateDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CurrencyDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -267,6 +280,7 @@ pub struct CurrencyDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CurRateRow {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -280,6 +294,7 @@ pub struct CurRateRow {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FlagSettingsDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -295,6 +310,7 @@ pub struct FlagSettingsDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FilterDraft {
     /// Поле `from` из описания интерфейса.
     pub from: String,
@@ -318,6 +334,7 @@ pub struct FilterDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FilterSettings {
     /// Поле `period` из описания интерфейса.
     pub period: i32,
@@ -359,6 +376,7 @@ pub struct FilterSettings {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BookmarkDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -378,6 +396,7 @@ pub struct BookmarkDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SectionDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -387,6 +406,7 @@ pub struct SectionDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AccSettingsDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -430,6 +450,7 @@ pub struct AccSettingsDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CatSettingsDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -447,6 +468,7 @@ pub struct CatSettingsDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DestSettingsDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -462,6 +484,7 @@ pub struct DestSettingsDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AddrSettingsDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -499,6 +522,7 @@ pub struct AddrSettingsDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReportSettingsDraft {
     /// Поле `report-type` из описания интерфейса.
     pub report_type: i32,
@@ -556,6 +580,7 @@ pub struct ReportSettingsDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReportRow {
     /// Поле `c1` из описания интерфейса.
     pub c1: String,
@@ -573,23 +598,27 @@ pub struct ReportRow {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChartBar {
     /// Поле `label` из описания интерфейса.
     pub label: String,
     /// Поле `value` из описания интерфейса.
     pub value: f32,
     /// Поле `color` из описания интерфейса.
+    #[cfg_attr(test, ts(as = "String"))]
     pub color: Color,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChartSlice {
     /// Поле `label` из описания интерфейса.
     pub label: String,
     /// Поле `value` из описания интерфейса.
     pub value: f32,
     /// Поле `color` из описания интерфейса.
+    #[cfg_attr(test, ts(as = "String"))]
     pub color: Color,
     /// Поле `x1` из описания интерфейса.
     pub x1: f32,
@@ -611,6 +640,7 @@ pub struct ChartSlice {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct StatusInfo {
     /// Поле `currency` из описания интерфейса.
     pub currency: String,
@@ -624,6 +654,7 @@ pub struct StatusInfo {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DeclarationDraft {
     /// Поле `period` из описания интерфейса.
     pub period: String,
@@ -677,6 +708,7 @@ pub struct DeclarationDraft {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DeclSourceRow {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -694,6 +726,7 @@ pub struct DeclSourceRow {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DebtRow {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -723,6 +756,7 @@ pub struct DebtRow {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DebtDraft {
     /// Поле `id` из описания интерфейса.
     pub id: i32,
@@ -752,4 +786,154 @@ pub struct DebtDraft {
     pub warn_days: String,
     /// Поле `notes` из описания интерфейса.
     pub notes: String,
+}
+
+/// Данные просмотрщика отчёта (пилот read-команды P3).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ReportViewData {
+    /// Заголовок отчёта.
+    pub title: String,
+    /// Строки таблицы отчёта.
+    pub rows: Vec<ReportRow>,
+    /// Столбцы диаграммы «Динамика».
+    pub bars: Vec<ChartBar>,
+    /// Секторы круговой диаграммы.
+    pub slices: Vec<ChartSlice>,
+    /// Максимальное значение диаграммы.
+    pub max_value: f32,
+}
+
+#[cfg(test)]
+mod ts_export {
+    //! Генерация `src/lib/generated/dto.ts` из DTO `state_types.rs` (ts-rs).
+    //!
+    //! Тест само-синхронизируемый: если файл отстал от Rust-типов, тест
+    //! падает и показывает команду для перегенерации:
+    //! `TS_RS_WRITE=1 cargo test --release --lib ts_export`.
+
+    use std::path::PathBuf;
+
+    use ts_rs::{Config, TS};
+
+    use super::*;
+
+    /// Все DTO обмена в порядке файла `types.ts` (список проверяет страж
+    /// `tests/contract_sync.rs` — новых структур здесь быть не должно).
+    macro_rules! dto_decls {
+        ($($t:ident)*) => {{
+            let cfg = Config::new();
+            let mut out = String::new();
+            $(
+                out.push_str(&<$t as TS>::decl(&cfg));
+                out.push('\n');
+            )*
+            out
+        }};
+    }
+
+    /// Убирает JSDoc-комментарии, которые ts-rs переносит из докстрок.
+    fn strip_docs(input: &str) -> String {
+        let mut out = String::new();
+        let mut in_doc = false;
+        for line in input.lines() {
+            let t = line.trim();
+            if t == "/**" {
+                in_doc = true;
+                continue;
+            }
+            if in_doc {
+                if t == "*/" {
+                    in_doc = false;
+                }
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Приводит декларацию ts-rs к стилю `types.ts`:
+    /// `export interface`-подобный вид с отступом в два пробела.
+    fn format_decl(decl: &str) -> String {
+        let stripped = strip_docs(decl);
+        let mut lines = stripped.lines();
+        let mut out = String::new();
+        if let Some(head) = lines.next() {
+            let h = head.trim();
+            let h = h.strip_prefix("type ").unwrap_or(h);
+            // ts-rs пишет `type Name = {`; забираем только имя.
+            let name = h.trim_end_matches('{').trim().trim_end_matches('=').trim();
+            out.push_str("export type ");
+            out.push_str(name);
+            out.push_str(" = {\n");
+        }
+        for line in lines {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Some(rest) = t.strip_suffix("};") {
+                let field = rest.trim().trim_end_matches(',');
+                if !field.is_empty() {
+                    out.push_str("  ");
+                    out.push_str(field);
+                    out.push_str(";\n");
+                }
+                out.push_str("};\n");
+            } else if let Some(field) = t.strip_suffix(',') {
+                out.push_str("  ");
+                out.push_str(field.trim());
+                out.push_str(";\n");
+            }
+        }
+        out
+    }
+
+    fn generated() -> String {
+        let decls = dto_decls!(
+            TabInfo FlagItem OperationRow MenuAction ComboItem OpDraft OpPropsDraft
+            AccountDraft RefRow RefDraft RateDraft CurrencyDraft CurRateRow
+            FlagSettingsDraft FilterDraft FilterSettings BookmarkDraft SectionDraft
+            AccSettingsDraft CatSettingsDraft DestSettingsDraft AddrSettingsDraft
+            ReportSettingsDraft ReportRow ChartBar ChartSlice StatusInfo
+            DeclarationDraft DeclSourceRow DebtRow DebtDraft ReportViewData
+        );
+        let mut out = String::from(
+            "// Сгенерировано из `src-tauri/src/state_types.rs` (ts-rs).\n\
+             // Не редактировать вручную: перегенерировать командой\n\
+             //   TS_RS_WRITE=1 cargo test --release --lib ts_export\n\
+             \n",
+        );
+        for chunk in decls.split("type ").filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format_decl(&format!("type {chunk}")));
+            out.push('\n');
+        }
+        // Убираем лишнюю пустую строку в конце.
+        while out.ends_with("\n\n") {
+            out.pop();
+        }
+        out
+    }
+
+    fn out_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/lib/generated/dto.ts")
+    }
+
+    #[test]
+    fn dto_ts_in_sync() {
+        let expected = generated();
+        if std::env::var("TS_RS_WRITE").is_ok() {
+            std::fs::write(out_path(), &expected).expect("не удалось записать dto.ts");
+            return;
+        }
+        let actual = std::fs::read_to_string(out_path()).unwrap_or_default();
+        assert_eq!(
+            actual, expected,
+            "dto.ts разошёлся с state_types.rs; перегенерируйте: \
+             TS_RS_WRITE=1 cargo test --release --lib ts_export"
+        );
+    }
 }

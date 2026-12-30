@@ -1,396 +1,43 @@
 // Типы интерфейса Decart 2027.
-// Должны совпадать с `src-tauri/src/state_types.rs` и `PROP_KEYS`.
+// DTO сгенерированы из `src-tauri/src/state_types.rs` в `dto.ts` (ts-rs);
+// `AppState` и `Patches` поддерживаются вручную под стражем
+// `src-tauri/tests/contract_sync.rs` (`PROP_KEYS`).
 
-export interface TabInfo {
-  id: number;
-  title: string;
-  subtitle: string;
-  isSelected: boolean;
-  isBookmark: boolean;
-  isGroup: boolean;
-  groupId: number;
-  visible: boolean;
-  icon: number;
-  marked: boolean;
-}
+import type {
+  TabInfo,
+  FlagItem,
+  OperationRow,
+  MenuAction,
+  ComboItem,
+  OpDraft,
+  OpPropsDraft,
+  AccountDraft,
+  RefRow,
+  RefDraft,
+  RateDraft,
+  CurrencyDraft,
+  CurRateRow,
+  FlagSettingsDraft,
+  FilterDraft,
+  FilterSettings,
+  BookmarkDraft,
+  SectionDraft,
+  AccSettingsDraft,
+  CatSettingsDraft,
+  DestSettingsDraft,
+  AddrSettingsDraft,
+  ReportSettingsDraft,
+  ReportRow,
+  ChartBar,
+  ChartSlice,
+  StatusInfo,
+  DeclarationDraft,
+  DeclSourceRow,
+  DebtRow,
+  DebtDraft,
+} from './dto';
 
-export interface FlagItem {
-  id: number;
-  name: string;
-  icon: number;
-  color: number;
-}
-
-export interface OperationRow {
-  id: number;
-  date: string;
-  contents: string;
-  notes: string;
-  amount: string;
-  expense: string;
-  income: string;
-  balance: string;
-  remain: string;
-  remainPct: string;
-  category: string;
-  destination: string;
-  address: string;
-  account: string;
-  flags: string;
-  flagsList: FlagItem[];
-  currency: string;
-  rub: string;
-  isSelected: boolean;
-  isChecked: boolean;
-  isIncome: boolean;
-  isUnconfirmed: boolean;
-  isExpanded: boolean;
-  detailRole: number;
-  groupId: number;
-  childCount: number;
-  isPeriodic: boolean;
-  isAuto: boolean;
-}
-
-export interface MenuAction {
-  title: string;
-  id: string;
-  checked: boolean;
-  menu: string;
-  separator: boolean;
-  submenu: string;
-  visible: boolean;
-  enabled: boolean;
-}
-
-export interface ComboItem {
-  id: number;
-  text: string;
-}
-
-export interface OpDraft {
-  id: number;
-  accountId: number;
-  date: string;
-  sum: string;
-  currencyId: number;
-  categoryId: number;
-  destinationId: number;
-  addressId: number;
-  contents: string;
-  notes: string;
-  periodicity: string;
-  interval: number;
-  isIncome: boolean;
-  toAccountId: number;
-  rate: string;
-}
-
-export interface OpPropsDraft {
-  id: number;
-  periodic: boolean;
-  periodIndex: number;
-  interval: string;
-  markSeq: boolean;
-  seqFlagId: number;
-  seqEnd: boolean;
-}
-
-export interface AccountDraft {
-  id: number;
-  name: string;
-  currencyId: number;
-  openDate: string;
-  openSum: string;
-  parentId: number;
-}
-
-export interface RefRow {
-  id: number;
-  name: string;
-  parent: string;
-  direction: number;
-}
-
-export interface RefDraft {
-  id: number;
-  name: string;
-  parentId: number;
-  direction: number;
-}
-
-export interface RateDraft {
-  id: number;
-  date: string;
-  national: string;
-  foreign: string;
-}
-
-export interface CurrencyDraft {
-  id: number;
-  name: string;
-  iso: string;
-  digits: string;
-  isNational: boolean;
-  disabled: boolean;
-  denominate: boolean;
-  symbol: string;
-  notes: string;
-}
-
-export interface CurRateRow {
-  id: number;
-  date: string;
-  nominal: string;
-  rub: string;
-}
-
-export interface FlagSettingsDraft {
-  id: number;
-  name: string;
-  icon: number;
-  color: number;
-  notes: string;
-}
-
-export interface FilterDraft {
-  from: string;
-  to: string;
-  accountId: number;
-  categoryId: number;
-  destinationId: number;
-  addressId: number;
-  flagId: number;
-  direction: number;
-  contents: string;
-}
-
-export interface FilterSettings {
-  period: number;
-  from: string;
-  to: string;
-  direction: number;
-  currencyId: number;
-  currencyIdx: number;
-  sumEnabled: boolean;
-  sumFrom: string;
-  sumTo: string;
-  listType: number;
-  includeAccounts: boolean;
-  includeCategories: boolean;
-  includeDestinations: boolean;
-  includeAddresses: boolean;
-  includeFlags: boolean;
-  excludeAll: boolean;
-  addNewAccounts: boolean;
-  sel: string;
-}
-
-export interface BookmarkDraft {
-  id: number;
-  name: string;
-  visible: boolean;
-  sortMode: number;
-  applyFilter: boolean;
-  cols: string;
-  btype: number;
-}
-
-export interface SectionDraft {
-  id: number;
-  name: string;
-}
-
-export interface AccSettingsDraft {
-  id: number;
-  name: string;
-  openDate: string;
-  openSum: string;
-  currencyId: number;
-  isCard: boolean;
-  belongsTo: string;
-  notes: string;
-  number: string;
-  bik: string;
-  korr: string;
-  bank: string;
-  accrue: boolean;
-  rate: string;
-  ratePeriod: number;
-  accrueNum: string;
-  accruePeriod: number;
-  accrueFrom: string;
-  accrueTo: string;
-}
-
-export interface CatSettingsDraft {
-  id: number;
-  name: string;
-  sublevel: boolean;
-  belongsTo: string;
-  notes: string;
-  direction: number;
-}
-
-export interface DestSettingsDraft {
-  id: number;
-  name: string;
-  sublevel: boolean;
-  belongsTo: string;
-  notes: string;
-}
-
-export interface AddrSettingsDraft {
-  id: number;
-  name: string;
-  sublevel: boolean;
-  belongsTo: string;
-  notes: string;
-  fullName: string;
-  number: string;
-  inn: string;
-  korr: string;
-  bik: string;
-  bank: string;
-  okonh: string;
-  okpo: string;
-  legalAddress: string;
-  phone: string;
-  fax: string;
-}
-
-export interface ReportSettingsDraft {
-  reportType: number;
-  period: number;
-  from: string;
-  to: string;
-  currencyId: number;
-  includeUnconfirmed: boolean;
-  accountId: number;
-  categoryId: number;
-  destinationId: number;
-  addressId: number;
-  flagId: number;
-  direction: number;
-  sumFrom: string;
-  sumTo: string;
-  accounts: string;
-  categories: string;
-  destinations: string;
-  addresses: string;
-  flags: string;
-  addNewAccounts: boolean;
-  layoutSplit: number;
-  layoutInterval: number;
-  layoutCount: number;
-  layoutStep: string;
-  chartDim: number;
-  chartPeriod: number;
-}
-
-export interface ReportRow {
-  c1: string;
-  c2: string;
-  c3: string;
-  c4: string;
-  c5: string;
-  c6: string;
-}
-
-export interface ChartBar {
-  label: string;
-  value: number;
-  color: string;
-}
-
-export interface ChartSlice {
-  label: string;
-  value: number;
-  color: string;
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  large: boolean;
-  sweep: boolean;
-  show: boolean;
-  text: string;
-}
-
-export interface StatusInfo {
-  currency: string;
-  balance: string;
-  opCount: string;
-  filter: string;
-}
-
-export interface DeclarationDraft {
-  period: string;
-  adjust: number;
-  taxCode: string;
-  oktmo: string;
-  kbk: string;
-  category: string;
-  status: string;
-  lastname: string;
-  firstname: string;
-  middlename: string;
-  inn: string;
-  birthDate: string;
-  docCode: string;
-  docSeries: string;
-  docNumber: string;
-  docDate: string;
-  country: string;
-  phone: string;
-  incomeSum: string;
-  nonTaxable: string;
-  deduction: string;
-  taxRefund: boolean;
-  returnBik: string;
-  returnAccount: string;
-}
-
-export interface DeclSourceRow {
-  id: number;
-  name: string;
-  inn: string;
-  kind: number;
-  code: string;
-  sum: string;
-}
-
-export interface DebtRow {
-  id: number;
-  kind: number;
-  name: string;
-  who: string;
-  sum: string;
-  dateFrom: string;
-  dateTo: string;
-  rate: string;
-  paid: string;
-  remaining: string;
-  interest: string;
-  closed: boolean;
-}
-
-export interface DebtDraft {
-  id: number;
-  kind: number;
-  name: string;
-  addressId: number;
-  accountId: number;
-  currencyId: number;
-  sum: string;
-  dateFrom: string;
-  dateTo: string;
-  rate: string;
-  ratePeriod: number;
-  warn: boolean;
-  warnDays: string;
-  notes: string;
-}
+export type * from './dto';
 
 export interface AppState {
   menuActions: MenuAction[];

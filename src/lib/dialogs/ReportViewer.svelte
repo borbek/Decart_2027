@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { appState, send } from '$lib/state/store.svelte';
+	import { onMount } from 'svelte';
+	import { appState, readCommand, send } from '$lib/state/store.svelte';
 	import DialogShell from '$lib/components/DialogShell.svelte';
 	import { money } from '$lib/format';
-	import type { ReportRow } from '$lib/generated/types';
+	import type { ReportRow, ReportViewData } from '$lib/generated/types';
 
 	const HEADERS = ['Колонка1', 'Колонка2', 'Колонка3', 'Колонка4', 'Колонка5', 'Колонка6'];
 	const TABS = ['Выписка', 'Динамика', 'Структура', 'Общий баланс'];
@@ -13,9 +14,17 @@
 		return HEADERS;
 	}
 
-	const bars = $derived(appState.reportBars ?? []);
-	const maxValue = $derived(Math.max(1, appState.reportMaxValue || 1));
-	const rows = $derived(appState.reportRows ?? []);
+	// Данные отчёта читаются типизированной read-командой (DTO), а не патчами;
+	// через патчи приходит только UI-состояние (видимость, вкладка).
+	let data = $state<ReportViewData | null>(null);
+	onMount(async () => {
+		data = await readCommand<ReportViewData>('report_view_data');
+	});
+
+	const title = $derived(data?.title ?? '');
+	const bars = $derived(data?.bars ?? []);
+	const maxValue = $derived(Math.max(1, data?.maxValue || 1));
+	const rows = $derived(data?.rows ?? []);
 	const barWidth = $derived(bars.length ? Math.min(64, 600 / bars.length) : 0);
 
 	function barX(i: number): number {
@@ -32,7 +41,7 @@
 	}
 </script>
 
-<DialogShell title={appState.reportTitle} width={1100}>
+<DialogShell {title} width={1100}>
 	<div class="tabs-strip">
 		{#each TABS as label, i (label)}
 			<button class="tabs-tab" class:active={appState.reportTab === i} onclick={() => void send('on_report_tab_selected', { tab: i })}>{label}</button>
@@ -68,7 +77,7 @@
 		<table class="report-table-grid">
 			<thead>
 				<tr>
-					{#each headers(appState.reportTitle) as h, i (h + i)}
+					{#each headers(title) as h, i (h + i)}
 						<th>{h}</th>
 					{/each}
 				</tr>

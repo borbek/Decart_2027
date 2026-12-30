@@ -37,7 +37,7 @@ impl MainWindow {
     }
 
     /// Полное состояние окна (первая загрузка фронтенда).
-    pub fn full_state(&self) -> Value {
+    pub(crate) fn full_state(&self) -> Value {
         let mut map = Map::new();
         for key in PROP_KEYS {
             if let Some(value) = self.serialize_prop(key) {
@@ -49,7 +49,7 @@ impl MainWindow {
     }
 
     /// Изменившиеся с прошлого вызова свойства.
-    pub fn take_patches(&self) -> Value {
+    pub(crate) fn take_patches(&self) -> Value {
         let mut map = Map::new();
         let keys: Vec<&'static str> = {
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
@@ -93,7 +93,7 @@ impl MainWindow {
 macro_rules! ui_state {
     (
         $(
-            $domain:ident $data:ident {
+            $domain:ident $data:ident $trait:ident {
                 values { $( $vk:literal $vf:ident, $vg:ident, $vs:ident: $vt:ty = $vd:expr; )* }
                 models { $( $mk:literal $mf:ident, $mg:ident, $ms:ident: $mt:ty = $md:expr; )* }
             }
@@ -117,7 +117,7 @@ macro_rules! ui_state {
 
         impl MainWindow {
             /// Создаёт окно со значениями по умолчанию.
-            pub fn new() -> Self {
+            pub(crate) fn new() -> Self {
                 let data = Data {
                     $(
                         $domain: $data {
@@ -136,12 +136,12 @@ macro_rules! ui_state {
             $(
                 $(
                     #[doc = concat!("Свойство `", $vk, "`.")]
-                    pub fn $vg(&self) -> $vt {
+                    pub(crate) fn $vg(&self) -> $vt {
                         self.lock().$domain.$vf.clone()
                     }
 
                     #[doc = concat!("Свойство `", $vk, "`.")]
-                    pub fn $vs(&self, value: $vt) {
+                    pub(crate) fn $vs(&self, value: $vt) {
                         {
                             let mut data = self.lock();
                             let slot = &mut data.$domain.$vf;
@@ -155,12 +155,12 @@ macro_rules! ui_state {
                 )*
                 $(
                     #[doc = concat!("Свойство `", $mk, "`.")]
-                    pub fn $mg(&self) -> $mt {
+                    pub(crate) fn $mg(&self) -> $mt {
                         self.lock().$domain.$mf.clone()
                     }
 
                     #[doc = concat!("Свойство `", $mk, "`.")]
-                    pub fn $ms(&self, value: $mt) {
+                    pub(crate) fn $ms(&self, value: $mt) {
                         {
                             let mut data = self.lock();
                             let slot = &mut data.$domain.$mf;
@@ -187,7 +187,7 @@ macro_rules! ui_state {
 
             /// Записывает свойство из JSON-патча фронтенда (черновики диалогов,
             /// индексы комбобоксов, параметры вида). Возвращает true при успехе.
-            pub fn apply_patch(&self, key: &str, value: &Value) -> bool {
+            pub(crate) fn apply_patch(&self, key: &str, value: &Value) -> bool {
                 match key {
                     $(
                         $(
@@ -220,12 +220,25 @@ macro_rules! ui_state {
                 ]
             }
         }
+
+        $(
+            #[doc = concat!("Узкий срез свойств домена `", stringify!($domain), "`: только его геттеры и сеттеры.")]
+            pub trait $trait {
+                $( fn $vf(&self) -> $vt; fn $vs(&self, value: $vt); )*
+                $( fn $mf(&self) -> $mt; fn $ms(&self, value: $mt); )*
+            }
+
+            impl $trait for MainWindow {
+                $( fn $vf(&self) -> $vt { MainWindow::$vg(self) } fn $vs(&self, value: $vt) { MainWindow::$vs(self, value) } )*
+                $( fn $mf(&self) -> $mt { MainWindow::$mg(self) } fn $ms(&self, value: $mt) { MainWindow::$ms(self, value) } )*
+            }
+        )*
     };
 }
 
 ui_state! {
     // Меню, подменю и панель инструментов.
-    menu MenuState {
+    menu MenuState MenuUi {
         values {
             "menuHeight" menu_height, get_menu_height, set_menu_height: f32 = 0.0;
             "submenuHeight" submenu_height, get_submenu_height, set_submenu_height: f32 = 0.0;
@@ -241,7 +254,7 @@ ui_state! {
         }
     }
     // Закладки и группы закладок.
-    tabs TabsState {
+    tabs TabsState TabsUi {
         values {
             "activeBookmarkGroup" active_bookmark_group, get_active_bookmark_group, set_active_bookmark_group: i32 = 0;
             "groupDialogVisible" group_dialog_visible, get_group_dialog_visible, set_group_dialog_visible: bool = false;
@@ -255,7 +268,7 @@ ui_state! {
         }
     }
     // Строка состояния и заголовок окна.
-    status StatusState {
+    status StatusState StatusUi {
         values {
             "status" status, get_status, set_status: StatusInfo = StatusInfo { currency: String::new(), balance: String::new(), op_count: String::new(), filter: String::new() };
             "dbTitle" db_title, get_db_title, set_db_title: String = String::new();
@@ -264,7 +277,7 @@ ui_state! {
         }
     }
     // Диалог операции, свойства и отметки.
-    ops OpsState {
+    ops OpsState OpsUi {
         values {
             "opDraft" op_draft, get_op_draft, set_op_draft: OpDraft = OpDraft { id: 0, account_id: 0, date: String::new(), sum: String::new(), currency_id: 0, category_id: 0, destination_id: 0, address_id: 0, contents: String::new(), notes: String::new(), periodicity: String::new(), interval: 0, is_income: false, to_account_id: Default::default(), rate: Default::default() };
             "opPropsDraft" op_props_draft, get_op_props_draft, set_op_props_draft: OpPropsDraft = OpPropsDraft { id: 0, periodic: false, period_index: -1, interval: String::new(), mark_seq: false, seq_flag_id: 0, seq_end: false };
@@ -294,7 +307,7 @@ ui_state! {
         }
     }
     // Справочники: счета, категории, контрагенты, валюты, метки.
-    refs RefState {
+    refs RefState RefUi {
         values {
             "accountDraft" account_draft, get_account_draft, set_account_draft: AccountDraft = AccountDraft { id: 0, name: String::new(), currency_id: 0, open_date: String::new(), open_sum: String::new(), parent_id: 0 };
             "refDraft" ref_draft, get_ref_draft, set_ref_draft: RefDraft = RefDraft { id: 0, name: String::new(), parent_id: 0, direction: 0 };
@@ -328,7 +341,7 @@ ui_state! {
         }
     }
     // Фильтр и настройки фильтра закладки.
-    filter FilterState {
+    filter FilterState FilterUi {
         values {
             "filterDraft" filter_draft, get_filter_draft, set_filter_draft: FilterDraft = FilterDraft { from: String::new(), to: String::new(), account_id: 0, category_id: 0, destination_id: 0, address_id: 0, flag_id: 0, direction: 0, contents: String::new() };
             "filterDialogVisible" filter_dialog_visible, get_filter_dialog_visible, set_filter_dialog_visible: bool = false;
@@ -358,7 +371,7 @@ ui_state! {
         }
     }
     // Отчёты и декларация.
-    reports ReportState {
+    reports ReportState ReportUi {
         values {
             "reportDraft" report_draft, get_report_draft, set_report_draft: ReportSettingsDraft = ReportSettingsDraft { report_type: 0, period: 0, from: String::new(), to: String::new(), currency_id: 0, include_unconfirmed: false, account_id: 0, category_id: 0, destination_id: 0, address_id: 0, flag_id: 0, direction: Default::default(), sum_from: Default::default(), sum_to: Default::default(), accounts: Default::default(), categories: Default::default(), destinations: Default::default(), addresses: Default::default(), flags: Default::default(), add_new_accounts: Default::default(), layout_split: Default::default(), layout_interval: Default::default(), layout_count: Default::default(), layout_step: Default::default(), chart_dim: Default::default(), chart_period: Default::default() };
             "reportDialogVisible" report_dialog_visible, get_report_dialog_visible, set_report_dialog_visible: bool = false;
@@ -391,7 +404,7 @@ ui_state! {
         }
     }
     // Калькулятор суммы.
-    calc CalcState {
+    calc CalcState CalcUi {
         values {
             "calcExpr" calc_expr, get_calc_expr, set_calc_expr: String = String::new();
         }
@@ -399,7 +412,7 @@ ui_state! {
         }
     }
     // Сообщения и советы дня.
-    message MessageState {
+    message MessageState MessageUi {
         values {
             "messageVisible" message_visible, get_message_visible, set_message_visible: bool = false;
             "messageTitle" message_title, get_message_title, set_message_title: String = String::new();
@@ -413,7 +426,7 @@ ui_state! {
         }
     }
     // Вид окна и общие настройки программы.
-    view ViewState {
+    view ViewState ViewUi {
         values {
             "viewTabsTop" view_tabs_top, get_view_tabs_top, set_view_tabs_top: bool = true;
             "viewTabIcons" view_tab_icons, get_view_tab_icons, set_view_tab_icons: bool = true;
@@ -462,7 +475,7 @@ ui_state! {
         }
     }
     // Настройки справочников (вкладки, черновики, календари).
-    settings SettingsState {
+    settings SettingsState SettingsUi {
         values {
             "settingsBookmarkSelect" settings_bookmark_select, get_settings_bookmark_select, set_settings_bookmark_select: i32 = -1;
             "settingsBookmarkAdding" settings_bookmark_adding, get_settings_bookmark_adding, set_settings_bookmark_adding: bool = false;
@@ -514,7 +527,7 @@ ui_state! {
         }
     }
     // Таблица операций, редактирование ячеек, календари.
-    table TableState {
+    table TableState TableUi {
         values {
             "tableColDate" table_col_date, get_table_col_date, set_table_col_date: bool = true;
             "tableColCategory" table_col_category, get_table_col_category, set_table_col_category: bool = true;
